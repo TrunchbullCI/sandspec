@@ -40,6 +40,17 @@ func (s *Sandbox) With(items ...Item) *Sandbox {
 // Name is the sandbox's hostname, which also names it on a host.
 func (s *Sandbox) Name() string { return s.spec.name }
 
+// Agents names the users that an agent may be.
+func (s *Sandbox) Agents() []string {
+	var names []string
+	for _, u := range s.spec.users {
+		if u.Agent {
+			names = append(names, u.Name)
+		}
+	}
+	return names
+}
+
 // Check finds mistakes without running anything. The error lists all of them.
 func (s *Sandbox) Check() error {
 	_, err := s.spec.compile("amd64", nil)

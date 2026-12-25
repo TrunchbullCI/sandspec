@@ -19,6 +19,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	sim "example.com/simulation-go"
 	"example.com/simulation-go/host"
 	"example.com/simulation-go/sandbox"
 )
@@ -33,6 +34,8 @@ const usage = `usage: %s <command> [flags]
   logs [-f] [--network]      what agents printed, or what they tried to reach
   fetch PATH DIR             copy files out
   down                       remove the sandbox and its host
+  sim [NAME]                 play a scenario on a host of its own, then remove it;
+                             --attempts 3, --keep to keep the host, --log FILE
   list                       sandboxes that this tool created
   down --all                 remove all of them
 
@@ -41,10 +44,10 @@ flags for up:  --ttl 1h, --region iad, --size shared-cpu-2x, --memory 2048,
                --throwaway (needed for ssh: setup runs as root there)
 `
 
-// Main runs the command line of one sandbox and exits.
-func Main(s *sandbox.Sandbox) {
+// Main runs the command line of one sandbox and its scenarios, and exits.
+func Main(s *sandbox.Sandbox, scenarios ...sim.Scenario) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := Run(ctx, s, os.Args[1:], os.Stdout, os.Stderr)
+	code := Run(ctx, s, os.Args[1:], os.Stdout, os.Stderr, scenarios...)
 	stop()
 	os.Exit(code)
 }
@@ -58,7 +61,7 @@ type app struct {
 // Run runs one command and returns the exit code: 0 for success, 1 for a
 // failure, 2 for wrong usage, or that of a command run in the sandbox. Without
 // a sandbox only list and "down --all" work.
-func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr io.Writer) int {
+func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr io.Writer, scenarios ...sim.Scenario) int {
 	a := &app{s: s, out: stdout, err: stderr}
 	wrong := func(err error) int {
 		if err != nil {
@@ -81,6 +84,7 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 	user, root := fs.String("as", "", ""), fs.Bool("root", false, "")
 	dir, timeout := fs.String("dir", "", ""), fs.Duration("timeout", 0, "")
 	harness := fs.String("harness", "", "")
+	attempts, keep, logTo := fs.Int("attempts", 1, ""), fs.Bool("keep", false, ""), fs.String("log", "", "")
 	follow, network, asJSON := fs.Bool("f", false, ""), fs.Bool("network", false, ""), fs.Bool("json", false, "")
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -114,7 +118,7 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 		return fail(a.downAll(ctx))
 	case s == nil:
 		return wrong(nil)
-	case command != "run" && command != "fetch" && len(rest) > 0:
+	case !slices.Contains([]string{"run", "fetch", "sim"}, command) && len(rest) > 0:
 		return wrong(fmt.Errorf("unexpected argument %q", rest[0]))
 	}
 	switch command {
@@ -134,6 +138,8 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 			return wrong(errors.New("fetch needs a path in the sandbox and a directory here"))
 		}
 		return fail(a.with(ctx, func(l *sandbox.Live) error { return l.Fetch(ctx, rest[0], rest[1]) }))
+	case "sim":
+		return fail(a.play(ctx, scenarios, rest, *attempts, *ttl, *keep, *logTo))
 	case "reset":
 		return fail(a.with(ctx, func(l *sandbox.Live) error {
 			if err := l.Reset(ctx); err != nil {
@@ -327,4 +333,73 @@ func (a *app) downAll(ctx context.Context) error {
 		return f.RemoveApp(ctx)
 	}
 	return nil
+}
+
+// play runs one scenario. Its sandbox gets a host of its own unless one with
+// the same name is up already.
+func (a *app) play(ctx context.Context, scenarios []sim.Scenario, args []string, attempts int, ttl time.Duration, keep bool, logTo string) (err error) {
+	var names []string
+	at := -1
+	for i, s := range scenarios {
+		names = append(names, s.Name)
+		if len(args) == 1 && args[0] == s.Name || len(args) == 0 && len(scenarios) == 1 {
+			at = i
+		}
+	}
+	if at < 0 {
+		return fmt.Errorf("name one scenario: %s", strings.Join(names, ", "))
+	}
+	s := scenarios[at]
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	vm, err := a.provider.Create(ctx, s.Sandbox.Name(), ttl, a.say)
+	if err != nil {
+		return err
+	}
+	if _, owns := a.provider.(host.Fly); owns && !keep {
+		defer func() {
+			err = errors.Join(err, a.provider.Destroy(context.WithoutCancel(ctx), s.Sandbox.Name()))
+		}()
+	}
+	result, err := s.Run(ctx, vm, sim.Options{Attempts: attempts}, sandbox.Options{TTL: ttl, Progress: a.say})
+	if result == nil {
+		return err
+	}
+	passed := 0
+	for _, t := range result.Attempts {
+		verdict := "broke"
+		if t.Grade != nil {
+			verdict = fmt.Sprintf("failed, score %.2f", t.Grade.Score)
+			if t.Grade.Pass {
+				passed++
+				verdict = fmt.Sprintf("passed, score %.2f", t.Grade.Score)
+			}
+			if t.Grade.Notes != "" {
+				verdict += " (" + t.Grade.Notes + ")"
+			}
+		}
+		fmt.Fprintf(a.out, "attempt %d: %s, %d steps in %s\n", t.Number, verdict, t.Steps, round(t.Duration))
+		for name, p := range t.Players {
+			if p.Usage != nil {
+				fmt.Fprintf(a.out, "  %s: %d requests, %d tokens in, %d out\n", name, p.Usage.Requests, p.Usage.InputTokens, p.Usage.OutputTokens)
+			}
+		}
+		if logTo != "" {
+			if err := writeLog(logTo, t); err != nil {
+				return err
+			}
+		}
+	}
+	fmt.Fprintf(a.out, "%s: %d of %d passed\n", s.Name, passed, len(result.Attempts))
+	return err
+}
+
+func writeLog(name string, t sim.Attempt) error {
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = t.Log.WriteTo(f)
+	return errors.Join(err, f.Close())
 }

@@ -51,6 +51,8 @@ type Participant struct {
 	// Instructions are passed to the agent when it joins.
 	Instructions string
 	Agent        Agent
+	// User is who the agent is in the sandbox of a [Scenario].
+	User string
 }
 
 // Process is a command that runs in its own sandbox. It can be a

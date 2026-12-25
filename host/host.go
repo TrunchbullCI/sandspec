@@ -4,6 +4,7 @@ package host
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -144,17 +145,38 @@ func (m *machine) install(ctx context.Context, progress func(string)) error {
 	if progress != nil {
 		progress("copying the helper to " + m.label)
 	}
+	packed, err := pack(local)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(packed)
 	tmp := "/tmp/simbox-" + want[:12]
 	if m.upload != nil {
-		err = m.upload(ctx, local, tmp)
+		err = m.upload(ctx, packed, tmp+".gz")
 	} else {
-		err = m.pipe(ctx, local, tmp)
+		err = m.pipe(ctx, packed, tmp+".gz")
 	}
 	if err != nil {
 		return err
 	}
-	_, err = m.run(ctx, fmt.Sprintf("echo '%s  %s' | sha256sum -c - >/dev/null && install -m 0755 %s %s && rm -f %s", want, tmp, tmp, remoteHelper, tmp))
+	_, err = m.run(ctx, fmt.Sprintf("gzip -dc %[1]s.gz > %[1]s && rm -f %[1]s.gz && echo '%[2]s  %[1]s' | sha256sum -c - >/dev/null && install -m 0755 %[1]s %[3]s && rm -f %[1]s", tmp, want, remoteHelper))
 	return err
+}
+
+// pack compresses the helper, because some ways to a VM are slow.
+func pack(name string) (string, error) {
+	in, err := os.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	out, err := os.CreateTemp("", "simbox-*.gz")
+	if err != nil {
+		return "", err
+	}
+	z := gzip.NewWriter(out)
+	_, err = io.Copy(z, in)
+	return out.Name(), errors.Join(err, z.Close(), out.Close())
 }
 
 func (m *machine) pipe(ctx context.Context, from, to string) error {

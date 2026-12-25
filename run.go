@@ -11,6 +11,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"example.com/simulation-go/backend"
+	"example.com/simulation-go/sandbox"
 )
 
 // Options are the choices of one run rather than of the simulation.
@@ -58,10 +59,13 @@ type Attempt struct {
 	// Overruns counts ticks that began more than one tick late because the
 	// machine or the world was too slow. A wall-clock result with many of
 	// them is not a fair measurement.
-	Overruns int           `json:"overruns,omitempty"`
-	Duration time.Duration `json:"duration_ns"`
-	Log      *Log          `json:"-"`
-	Err      error         `json:"-"`
+	Overruns int `json:"overruns,omitempty"`
+	// Harnesses and Connections are set by a Scenario.
+	Harnesses   map[string]sandbox.HarnessResult `json:"harnesses,omitempty"`
+	Connections []sandbox.Connection             `json:"-"`
+	Duration    time.Duration                    `json:"duration_ns"`
+	Log         *Log                             `json:"-"`
+	Err         error                            `json:"-"`
 }
 
 // PlayerStats counts what one participant did.

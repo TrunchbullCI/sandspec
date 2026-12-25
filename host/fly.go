@@ -156,6 +156,8 @@ func (f Fly) Create(ctx context.Context, name string, ttl time.Duration, progres
 	if progress != nil {
 		progress("creating a Fly Machine in " + app)
 	}
+	// The usual processor there, compiled while the Machine starts.
+	go helper(ctx, "amd64")
 	_, err = fly(ctx, "machine", "run", flyImage, "-a", app, "--detach",
 		"--region", cmp.Or(f.Region, "iad"), "--vm-size", cmp.Or(f.Size, "shared-cpu-2x"), "--vm-memory", strconv.Itoa(cmp.Or(f.Memory, 2048)),
 		// Its main process is the timer, and a Machine whose main process
@@ -166,6 +168,8 @@ func (f Fly) Create(ctx context.Context, name string, ttl time.Duration, progres
 	if err != nil {
 		return nil, err
 	}
+	// SSH answers a moment after the Machine has started. sftp does not
+	// replace files, so leftovers of a failed copy would be in the way.
 	for deadline := time.Now().Add(2 * time.Minute); ; {
 		all, err := flyMachines(ctx, app)
 		if err != nil {
@@ -176,7 +180,9 @@ func (f Fly) Create(ctx context.Context, name string, ttl time.Duration, progres
 				continue
 			}
 			vm := f.machine(app, m.ID, name)
-			// SSH answers a moment after the Machine has started.
+			if _, err = vm.run(ctx, "rm -f /tmp/simbox-*"); err != nil {
+				continue
+			}
 			if err = vm.install(ctx, progress); err == nil {
 				return vm, nil
 			}
