@@ -31,11 +31,13 @@ a trial when many runs in parallel matter.
 
 | Step | First time | Same Machine again | Reset between attempts |
 | --- | --- | --- | --- |
-| Machine starts, helper is copied | 23 s | - | - |
-| Packages, users, files | 27 s | 0.2 s | - |
+| Helper is compiled, Machine starts, helper is copied | 23 to 38 s | - | - |
+| Packages, users, files | 27 to 30 s | 0.2 s | - |
 | systemd boots | 0.5 s | 0.5 s | 0.5 s |
 | Checked against the declaration | 0.3 s | 0.3 s | 0.4 s |
-| **Total, with connecting** | **53 s** | **about 4 s** | **about 1 s** |
+| **Total, with connecting** | **53 to 71 s** | **about 4 s** | **about 1 s** |
+
+Two other declarations, with a coding agent to install, took about 90 s.
 
 In Lima on a Mac mini a warm start takes 1.3 s and a reset 0.5 s.
 

@@ -200,6 +200,7 @@ go run . up --ttl 1h           build, boot and verify on a remote host
 go run . run --as ops -- cmd   run a command, or the declared harness with no command
 go run . logs -f               follow output, or --network for the connection log
 go run . fetch /srv/shop out/  copy files out
+go run . open 80               open a port of the sandbox on your computer
 go run . reset                 go back to a clean copy
 go run . sim keep-it-up        play a scenario on a host of its own
 go run . down                  destroy the host

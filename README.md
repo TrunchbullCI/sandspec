@@ -35,8 +35,9 @@ func main() { cli.Main(Web) }
 
 ```sh
 go run . check                                # find mistakes without running anything
-go run . up --ttl 1h                          # on a new Fly Machine, about a minute
+go run . up --ttl 1h                          # on a new Fly Machine, one to two minutes
 go run . run --as ops -- curl -s localhost
+go run . open 80                              # look at the page in your browser
 go run . logs --network                       # everything it tried to reach
 go run . down
 ```

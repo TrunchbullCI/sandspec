@@ -57,6 +57,7 @@ var Web = sandbox.New("ubuntu:24.04",
 	sandbox.Network{Open: []int{80}},
 
 	sandbox.Harness{
+		// Set Model as well, to the one you agreed to pay for.
 		Agent:       harness.Codex{Version: "0.180.0"},
 		User:        "ops",
 		Dir:         "/srv/web",

@@ -79,14 +79,18 @@ Things that go wrong most often:
 - **Harness versions must be exact.** Look one up with `npm view @openai/codex
   version` or `npm view @anthropic-ai/claude-code version`. `MaxTurns` and `Tools`
   work for Claude Code only; for Codex use `MaxRequests` and `Timeout`.
-- **Set `Model`** to the one the user agreed to pay for. Without it the harness
-  picks its own default.
+- **Set `Model`** to the one you propose, and name it in the question of step 4.
+  Without it the harness picks its own default.
+- **A scheduled job is two items with one name:** a `Timer` and a `Service` with
+  `Type: "oneshot"` and `Disabled: true`. A `Permission` to start it lets the agent
+  try its repair. Grade by running the job again on new data.
 
 For a task to solve, declare a `sim.Scenario`: `Events` break things, `Participants`
 act, `Grader` decides. A harness is `sim.Harness("codex")` or
 `sim.Harness("claude-code")` and takes one turn, so use `TurnBased{MaxSteps: 1}`.
-Grade from outside with `l.Get`, and restart the service first, so that a repair
-has to be in the files.
+Events without a time or turn happen first, in the order listed. Grade from outside
+with `l.Get`, and restart the service first, so that a repair has to be in the
+files.
 
 ### 3. Prove that it works, without a model
 
@@ -116,15 +120,29 @@ go run . sim fix-nginx --keep --try '...the repair...'    # has to pass
 go run . sim fix-nginx --keep --try true                  # has to fail
 ```
 
-`sim` uses the host that is up already, and `--keep` leaves it up.
+`sim` uses the host that is up already, and `--keep` leaves it up. The sandbox then
+shows the state after grading, which includes what the grader did. Do not run
+other commands in it during a `sim`; they would mix with the attempt.
+
+If the user wants to look at a page, `go run . open 80` shows it on their computer
+while the sandbox is up.
 
 ### 4. Run it
 
 Estimate the model's cost for the question in rule 2. A small repair often takes 10
 to 40 requests. Each request sends the whole conversation again, usually 20,000 to
-50,000 tokens, most of them at the provider's lower price for cached input. Look
-up the model's current prices, give a range, and say that it is an estimate. Your
-hard limit is `MaxRequests`, not an amount of money.
+50,000 tokens, most of them at the provider's lower price for cached input, and
+gets 300 to 1,000 tokens back. Look up the model's current prices, including one for
+writing the cache if there is one, and give a range:
+
+    requests x (cached x cached price + new x input price + output x output price)
+
+Say that it is an estimate, and that the hard limit is `MaxRequests`, not an amount
+of money.
+
+If the user says no, or is not there to ask, stop here: run `down` and report what
+step 3 proved, the estimate, and the command that starts the real run. Say that the
+harness has not run.
 
 After the user agreed:
 

@@ -11,10 +11,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -33,7 +35,9 @@ const usage = `usage: %s <command> [flags]
   run                        run the declared harness; it spends money on your key
   reset                      go back to a clean copy; this clears the logs
   logs [-f] [--network]      what agents printed, or what they tried to reach
-  fetch PATH DIR             copy files out
+  open PORT                  open a port of the sandbox on this computer until
+                             Ctrl-C; the port has to be in Network.Open
+  fetch PATH DIR             copy files into DIR
   down                       remove the sandbox and its host
   sim [NAME]                 play a scenario on a host of its own, then remove it
                              and exit with 1 unless every attempt passed;
@@ -138,7 +142,7 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 		return fail(a.downAll(ctx))
 	case s == nil:
 		return wrong(nil)
-	case !slices.Contains([]string{"run", "fetch", "sim"}, command) && len(rest) > 0:
+	case !slices.Contains([]string{"run", "fetch", "open", "sim"}, command) && len(rest) > 0:
 		return wrong(fmt.Errorf("unexpected argument %q", rest[0]))
 	}
 	switch command {
@@ -173,6 +177,15 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 			}
 			return err
 		}))
+	case "open":
+		port := 0
+		if len(rest) == 1 {
+			port, _ = strconv.Atoi(rest[0])
+		}
+		if port < 1 || port > 65535 {
+			return wrong(errors.New("open needs a port of the sandbox"))
+		}
+		return fail(a.with(ctx, func(l *sandbox.Live) error { return a.open(ctx, l, port) }))
 	case "sim":
 		return fail(a.play(ctx, scenarios, rest, playOptions{*attempts, *ttl, *keep, *outDir, *try}))
 	case "reset":
@@ -317,6 +330,48 @@ func (a *app) logs(ctx context.Context, l *sandbox.Live, follow, network, asJSON
 	})
 }
 
+// open forwards a port on this computer's loopback address to the sandbox.
+func (a *app) open(ctx context.Context, l *sandbox.Live, port int) error {
+	first, err := l.Dial(ctx, port)
+	if err != nil {
+		return err
+	}
+	first.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer context.AfterFunc(ctx, func() { listener.Close() })()
+	fmt.Fprintf(a.out, "port %d of %s is at http://%s until Ctrl-C\n", port, a.s.Name(), listener.Addr())
+	for {
+		here, err := listener.Accept()
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer here.Close()
+			there, err := l.Dial(ctx, port)
+			if err != nil {
+				a.say(err.Error())
+				return
+			}
+			defer there.Close()
+			go func() {
+				_, _ = io.Copy(there, here)
+				if c, ok := there.(interface{ CloseWrite() error }); ok {
+					_ = c.CloseWrite()
+				} else {
+					there.Close()
+				}
+			}()
+			_, _ = io.Copy(here, there)
+		}()
+	}
+}
+
 func line(e sandbox.RunEvent) string {
 	switch at := e.Time.UTC().Format("15:04:05"); {
 	case e.Start != nil:
@@ -459,6 +514,11 @@ func (a *app) play(ctx context.Context, scenarios []sim.Scenario, args []string,
 			}
 		}
 		fmt.Fprintf(a.out, "attempt %d: %s, %d steps in %s\n", t.Number, verdict, t.Steps, round(t.Duration))
+		if o.try != "" {
+			for _, e := range t.Transcript {
+				fmt.Fprint(a.out, line(e))
+			}
+		}
 		for name, p := range t.Players {
 			if p.Usage != nil {
 				fmt.Fprintf(a.out, "  %s: %d requests, %d tokens in, %d out\n", name, p.Usage.Requests, p.Usage.InputTokens, p.Usage.OutputTokens)
