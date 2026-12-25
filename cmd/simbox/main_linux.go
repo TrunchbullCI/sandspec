@@ -1,0 +1,61 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+
+	"example.com/simulation-go/internal/box"
+)
+
+// platform runs the subcommands that only the library and the helper itself
+// use.
+func platform(name string) bool {
+	switch name {
+	case "serve":
+		if err := box.Serve(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "init":
+		box.Init()
+	case "probe":
+		box.Probe()
+	default:
+		return false
+	}
+	return true
+}
+
+func doctor(asJSON bool) int {
+	checks := box.Doctor()
+	code := 0
+	for _, c := range checks {
+		if !c.OK {
+			code = 1
+		}
+	}
+	if asJSON {
+		_ = json.NewEncoder(os.Stdout).Encode(checks)
+		return code
+	}
+	for _, c := range checks {
+		mark := "ok  "
+		if c.Info {
+			mark = "info"
+		} else if !c.OK {
+			mark = "FAIL"
+		}
+		fmt.Printf("%s  %-22s %s\n", mark, c.Name, c.Detail)
+		if c.Fix != "" {
+			fmt.Printf("      %s fix: %s\n", strings.Repeat(" ", 22), c.Fix)
+		}
+	}
+	if code != 0 {
+		fmt.Println("\nThis machine cannot run sandboxes yet.")
+	} else {
+		fmt.Println("\nThis machine can run sandboxes.")
+	}
+	return code
+}
