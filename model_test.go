@@ -102,7 +102,7 @@ func TestModelOutageIsNotGraded(t *testing.T) {
 
 func TestFindJSON(t *testing.T) {
 	for in, want := range map[string]string{
-		`{"a":1}`:                   `{"a":1}`,
+		`{"a":1}`:                         `{"a":1}`,
 		"Sure!\n{\"a\":{\"b\":[1]}} done": `{"a":{"b":[1]}}`,
 		"use {braces} then {\"a\":2}":     `{"a":2}`,
 		"nothing here":                    "",

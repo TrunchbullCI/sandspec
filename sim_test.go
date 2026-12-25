@@ -328,13 +328,13 @@ func TestCancel(t *testing.T) {
 	})
 }
 
-func box(role string) Process { return Process{Command: []string{role}, Image: "test"} }
+func role(name string) Process { return Process{Command: []string{name}, Image: "test"} }
 
 func TestProcesses(t *testing.T) {
 	b := newLocalBackend()
-	s := raceIn(TurnBased{Retries: 1}, box("walker"), box("chatty"))
-	s.World = InSandbox[move, track](box("world"))
-	s.Grader = GradeProcess(box("grader"))
+	s := raceIn(TurnBased{Retries: 1}, role("walker"), role("chatty"))
+	s.World = InSandbox[move, track](role("world"))
+	s.Grader = GradeProcess(role("grader"))
 	a := mustRun(t, s, Options{Seed: 1, Backend: b})
 	if a.End != EndDone || !a.Grade.Pass || a.Grade.Score != float64(a.Steps) {
 		t.Fatalf("end %s, grade %+v", a.End, a.Grade)
@@ -355,7 +355,7 @@ func TestProcesses(t *testing.T) {
 }
 
 func TestProcessCrash(t *testing.T) {
-	a := mustRun(t, raceIn(TurnBased{}, box("crash")), Options{Backend: newLocalBackend()})
+	a := mustRun(t, raceIn(TurnBased{}, role("crash")), Options{Backend: newLocalBackend()})
 	if a.End != EndForfeit || a.Players["a"].Left != "exited with code 3: boom" {
 		t.Fatalf("end %s, left %q", a.End, a.Players["a"].Left)
 	}
@@ -363,7 +363,7 @@ func TestProcessCrash(t *testing.T) {
 
 // An answer to a turn that timed out must not count for the next turn.
 func TestLateAnswerIsDropped(t *testing.T) {
-	a := mustRun(t, raceIn(TurnBased{ActionTimeout: 300 * time.Millisecond, Missing: NoOp, MaxSteps: 2}, box("late")),
+	a := mustRun(t, raceIn(TurnBased{ActionTimeout: 300 * time.Millisecond, Missing: NoOp, MaxSteps: 2}, role("late")),
 		Options{Backend: newLocalBackend()})
 	var p podium
 	if err := json.Unmarshal(a.Outcome, &p); err != nil {
@@ -380,7 +380,7 @@ func TestBackendMustConfirmEverything(t *testing.T) {
 	b.claims = func() []sandbox.Protection {
 		return slices.DeleteFunc(slices.Clone(all), func(p sandbox.Protection) bool { return p.Name == sandbox.Network })
 	}
-	r, err := raceIn(TurnBased{}, box("walker")).Run(t.Context(), Options{Backend: b, Attempts: 3})
+	r, err := raceIn(TurnBased{}, role("walker")).Run(t.Context(), Options{Backend: b, Attempts: 3})
 	var unavailable *sandbox.UnavailableError
 	if !errors.As(err, &unavailable) || unavailable.Protection != sandbox.Network {
 		t.Fatalf("err = %v", err)

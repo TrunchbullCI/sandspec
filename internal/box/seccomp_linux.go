@@ -61,6 +61,10 @@ func policy() (*seccomp.Policy, error) {
 	var groups []seccomp.SyscallGroup
 	for _, rule := range profile.Syscalls {
 		for _, name := range rule.Names {
+			// The two libraries name this call differently on arm64.
+			if _, known := info.SyscallNames[name]; !known && name == "newfstatat" {
+				name = "fstatat"
+			}
 			if _, known := info.SyscallNames[name]; !known {
 				continue // refused by default
 			}

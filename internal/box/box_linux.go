@@ -158,7 +158,7 @@ func (b *box) root() (dir string, env []string, workdir string, err error) {
 		b.image = "directory " + dir
 		return dir, nil, "/", err
 	}
-	img, err := pull(b.ctx, b.spec.Image)
+	img, err := pull(b.ctx, imageCache, b.spec.Image)
 	if err != nil {
 		return "", nil, "", fmt.Errorf("image %q: %w", b.spec.Image, err)
 	}

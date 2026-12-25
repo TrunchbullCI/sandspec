@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	imageDir = "/var/lib/simbox/images"
-	maxImage = 10 << 30 // unpacked bytes
+	imageCache = "/var/lib/simbox/images"
+	maxImage   = 10 << 30 // unpacked bytes
 )
 
 type image struct {
@@ -35,15 +35,15 @@ type image struct {
 // pull returns an unpacked image, downloading it from its registry only when
 // it is not on this machine yet. A tag is resolved every time; a digest never
 // needs the network again.
-func pull(ctx context.Context, reference string) (*image, error) {
+func pull(ctx context.Context, cache, reference string) (*image, error) {
 	ref, err := name.ParseReference(reference)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(imageDir, 0o755); err != nil {
+	if err := os.MkdirAll(cache, 0o755); err != nil {
 		return nil, err
 	}
-	lock, err := os.OpenFile(filepath.Join(imageDir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(filepath.Join(cache, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -52,10 +52,10 @@ func pull(ctx context.Context, reference string) (*image, error) {
 		return nil, err
 	}
 
-	pinned := filepath.Join(imageDir, "ref-"+strings.ReplaceAll(ref.Identifier(), ":", "-"))
+	pinned := filepath.Join(cache, "ref-"+strings.ReplaceAll(ref.Identifier(), ":", "-"))
 	if _, ok := ref.(name.Digest); ok {
 		if target, err := os.Readlink(pinned); err == nil {
-			if img, err := load(ref, target); err == nil {
+			if img, err := load(cache, ref, target); err == nil {
 				return img, nil
 			}
 		}
@@ -71,8 +71,8 @@ func pull(ctx context.Context, reference string) (*image, error) {
 		return nil, err
 	}
 	key := digest.Algorithm + "-" + digest.Hex
-	if _, err := os.Stat(filepath.Join(imageDir, key)); err != nil {
-		if err := unpack(img, key); err != nil {
+	if _, err := os.Stat(filepath.Join(cache, key)); err != nil {
+		if err := unpack(img, cache, key); err != nil {
 			return nil, fmt.Errorf("unpack: %w", err)
 		}
 	}
@@ -82,11 +82,11 @@ func pull(ctx context.Context, reference string) (*image, error) {
 			return nil, err
 		}
 	}
-	return load(ref, key)
+	return load(cache, ref, key)
 }
 
-func load(ref name.Reference, key string) (*image, error) {
-	dir := filepath.Join(imageDir, key)
+func load(cache string, ref name.Reference, key string) (*image, error) {
+	dir := filepath.Join(cache, key)
 	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err != nil {
 		return nil, err
@@ -100,8 +100,8 @@ func load(ref name.Reference, key string) (*image, error) {
 
 // unpack applies the layers to a temporary directory and renames it into
 // place, so an interrupted pull is never used.
-func unpack(img v1.Image, key string) error {
-	tmp, err := os.MkdirTemp(imageDir, "tmp-")
+func unpack(img v1.Image, cache, key string) error {
+	tmp, err := os.MkdirTemp(cache, "tmp-")
 	if err != nil {
 		return err
 	}
@@ -145,7 +145,7 @@ func unpack(img v1.Image, key string) error {
 	if err := os.WriteFile(filepath.Join(tmp, "config.json"), data, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(imageDir, key))
+	return os.Rename(tmp, filepath.Join(cache, key))
 }
 
 const (

@@ -23,8 +23,9 @@ helper:
 	limactl copy bin/linux/simbox $(INSTANCE):/tmp/simbox
 	limactl shell --workdir / $(INSTANCE) sudo install -m 0755 /tmp/simbox /usr/local/bin/simbox
 
-# Runs the isolation tests inside the VM.
+# Runs the Linux tests inside the VM.
 test-lima: helper
-	CGO_ENABLED=0 GOOS=linux $(GO) test -c -o bin/linux/isolation.test ./isolation
-	limactl copy bin/linux/isolation.test $(INSTANCE):/tmp/isolation.test
+	CGO_ENABLED=0 GOOS=linux $(GO) test -c -o bin/linux/ ./internal/box ./isolation
+	limactl copy bin/linux/box.test bin/linux/isolation.test $(INSTANCE):/tmp/
+	limactl shell --workdir /tmp $(INSTANCE) sudo /tmp/box.test -test.v
 	limactl shell --workdir /tmp $(INSTANCE) sudo /tmp/isolation.test -test.v
