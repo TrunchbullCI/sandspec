@@ -35,7 +35,7 @@ func TestScenario(t *testing.T) {
 	if os.Getenv("SIMBOX_TEST_HOST") != "lima" {
 		t.Skip("set SIMBOX_TEST_HOST=lima to run real sandboxes")
 	}
-	t.Setenv("OPENAI_API_KEY", "unused")
+	t.Setenv("ANTHROPIC_API_KEY", "unused")
 	for _, test := range []struct {
 		name string
 		pass bool

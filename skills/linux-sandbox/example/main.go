@@ -1,5 +1,5 @@
-// Command example is a web server with a broken configuration that Codex has to
-// fix. Copy it to start your own.
+// Command example is a web server with a broken configuration that Claude Code
+// has to fix. Copy it to start your own.
 package main
 
 import (
@@ -57,25 +57,25 @@ var Web = sandbox.New("ubuntu:24.04",
 	sandbox.Network{Open: []int{80}},
 
 	sandbox.Harness{
-		// Set Model as well, to the one you agreed to pay for.
-		Agent:       harness.Codex{Version: "0.180.0"},
+		Agent:       harness.ClaudeCode{Version: "2.1.358"},
+		Model:       "claude-sonnet-5-6", // the one you agreed to pay for
 		User:        "ops",
 		Dir:         "/srv/web",
 		Context:     "You are an ordinary user. You may start and restart the service \"web\" with systemctl.",
 		Goal:        "http://localhost/ does not answer. Its server runs as the service \"web\". Repair it.",
 		MaxRequests: 40,
 		Timeout:     10 * time.Minute,
-		Key:         harness.KeyFromEnv("OPENAI_API_KEY"),
+		Key:         harness.KeyFromEnv("ANTHROPIC_API_KEY"),
 	},
 )
 
-// FixNginx breaks the configuration, lets Codex work and looks at the result
-// from outside.
+// FixNginx breaks the configuration, lets Claude Code work and looks at the
+// result from outside.
 var FixNginx = sim.Scenario{
 	Name:         "fix-nginx",
 	Sandbox:      Web,
 	Mode:         sim.TurnBased{MaxSteps: 1},
-	Participants: []sim.Participant{{Name: "operator", User: "ops", Agent: sim.Harness("codex")}},
+	Participants: []sim.Participant{{Name: "operator", User: "ops", Agent: sim.Harness("claude-code")}},
 	Events: []sim.Happening{
 		{Name: "a bad edit", Do: sim.Exec("sed -i 's/listen 80;/listen 80/' /srv/web/nginx.conf; systemctl restart web || true")},
 	},

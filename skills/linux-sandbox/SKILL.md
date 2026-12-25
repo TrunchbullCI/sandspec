@@ -1,11 +1,11 @@
 ---
 name: linux-sandbox
-description: Declares a Linux sandbox in Go (packages, users, files, systemd services, network rules, coding agents such as Codex or Claude Code), runs it on a throwaway remote VM, and reports results and cost. Use when asked for a disposable server or test environment, to break something for an agent to fix, to evaluate an agent on a real Linux system, or to control what a sandboxed program can reach.
+description: Declares a Linux sandbox in Go (packages, users, files, systemd services, network rules, coding agents such as Claude Code or Codex), runs it on a throwaway remote VM, and reports results and cost. Use when asked for a disposable server or test environment, to break something for an agent to fix, to evaluate an agent on a real Linux system, or to control what a sandboxed program can reach.
 ---
 
 # Linux sandbox
 
-Turn a request such as "a server with a broken nginx that Codex has to fix" into
+Turn a request such as "a server with a broken nginx that Claude Code has to fix" into
 a Go declaration, check it, run it remotely, and report what happened and what it
 cost.
 
@@ -86,8 +86,8 @@ Things that go wrong most often:
   try its repair. Grade by running the job again on new data.
 
 For a task to solve, declare a `sim.Scenario`: `Events` break things, `Participants`
-act, `Grader` decides. A harness is `sim.Harness("codex")` or
-`sim.Harness("claude-code")` and takes one turn, so use `TurnBased{MaxSteps: 1}`.
+act, `Grader` decides. A harness is `sim.Harness("claude-code")` or
+`sim.Harness("codex")` and takes one turn, so use `TurnBased{MaxSteps: 1}`.
 Events without a time or turn happen first, in the order listed. Grade from outside
 with `l.Get`, and restart the service first, so that a repair has to be in the
 files.
@@ -104,7 +104,7 @@ root; the message says what to change. After an edit run `up` again: only what
 changed is rebuilt.
 
 If there is a harness, `up` needs its variable to be set. For these steps any value
-will do, for example `OPENAI_API_KEY=unused go run . up`, because nothing is sent
+will do, for example `ANTHROPIC_API_KEY=unused go run . up`, because nothing is sent
 until the harness runs.
 
 Look around with `go run . run --root -- COMMAND` and `go run . run --as ops --
