@@ -153,11 +153,14 @@ func (f Fly) Create(ctx context.Context, name string, ttl time.Duration, progres
 	if ttl < time.Minute {
 		return nil, errors.New("a Fly Machine needs a TTL of at least a minute")
 	}
+	// Compiled first, so that a mistake there costs nothing. Fly Machines have
+	// this processor.
+	if _, err := helper(ctx, "amd64"); err != nil {
+		return nil, err
+	}
 	if progress != nil {
 		progress("creating a Fly Machine in " + app)
 	}
-	// The usual processor there, compiled while the Machine starts.
-	go helper(ctx, "amd64")
 	_, err = fly(ctx, "machine", "run", flyImage, "-a", app, "--detach",
 		"--region", cmp.Or(f.Region, "iad"), "--vm-size", cmp.Or(f.Size, "shared-cpu-2x"), "--vm-memory", strconv.Itoa(cmp.Or(f.Memory, 2048)),
 		// Its main process is the timer, and a Machine whose main process

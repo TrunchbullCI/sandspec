@@ -35,7 +35,7 @@ var Shop = sandbox.New("ubuntu:24.04",
 	sandbox.Network{
 		Open: []int{80}, // ports of the sandbox that you can reach from outside
 		Allow: []sandbox.Destination{
-			sandbox.Domain("pypi.org", 443),
+			sandbox.Domain("pypi.org", 443), sandbox.Domain("files.pythonhosted.org", 443),
 			sandbox.Address("203.0.113.7/32", 5432),
 		},
 		Latency: 40 * time.Millisecond, Loss: 0.01, Bandwidth: 10_000_000,

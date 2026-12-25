@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -30,12 +31,15 @@ const usage = `usage: %s <command> [flags]
   up                         create a host, build the sandbox, start and verify it
   run --as USER -- COMMAND   run a command as an agent; --root runs it as root
   run                        run the declared harness; it spends money on your key
-  reset                      go back to a clean copy
+  reset                      go back to a clean copy; this clears the logs
   logs [-f] [--network]      what agents printed, or what they tried to reach
   fetch PATH DIR             copy files out
   down                       remove the sandbox and its host
-  sim [NAME]                 play a scenario on a host of its own, then remove it;
-                             --attempts 3, --keep to keep the host, --log FILE
+  sim [NAME]                 play a scenario on a host of its own, then remove it
+                             and exit with 1 unless every attempt passed;
+                             --try SCRIPT runs a script instead of the agents,
+                             --attempts 3, --keep to keep the sandbox,
+                             --out DIR for logs and what harnesses printed
   list                       sandboxes that this tool created
   down --all                 remove all of them
 
@@ -74,6 +78,10 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 		return wrong(nil)
 	}
 	command := args[0]
+	if slices.Contains([]string{"help", "-h", "-help", "--help"}, command) {
+		fmt.Fprintf(stdout, usage, cmp.Or(program(s), "simbox"))
+		return 0
+	}
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	where := fs.String("host", cmp.Or(os.Getenv("SIMBOX_HOST"), "fly"), "")
@@ -84,7 +92,7 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 	user, root := fs.String("as", "", ""), fs.Bool("root", false, "")
 	dir, timeout := fs.String("dir", "", ""), fs.Duration("timeout", 0, "")
 	harness := fs.String("harness", "", "")
-	attempts, keep, logTo := fs.Int("attempts", 1, ""), fs.Bool("keep", false, ""), fs.String("log", "", "")
+	attempts, keep, outDir, try := fs.Int("attempts", 1, ""), fs.Bool("keep", false, ""), fs.String("out", "", ""), fs.String("try", "", "")
 	follow, network, asJSON := fs.Bool("f", false, ""), fs.Bool("network", false, ""), fs.Bool("json", false, "")
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -139,19 +147,34 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 			fmt.Fprintf(stderr, "the declaration has mistakes:\n%v\n", err)
 			return 1
 		}
+		for _, x := range scenarios {
+			if err := x.Validate(); err != nil {
+				return fail(err)
+			}
+		}
 		fmt.Fprintln(stdout, "the declaration is fine")
 		return 0
 	case "up":
 		return fail(a.up(ctx, *ttl))
 	case "down":
-		return fail(a.provider.Destroy(ctx, s.Name()))
+		if err := a.provider.Destroy(ctx, s.Name()); err != nil {
+			return fail(err)
+		}
+		a.say("removed " + s.Name())
+		return 0
 	case "fetch":
 		if len(rest) != 2 {
 			return wrong(errors.New("fetch needs a path in the sandbox and a directory here"))
 		}
-		return fail(a.with(ctx, func(l *sandbox.Live) error { return l.Fetch(ctx, rest[0], rest[1]) }))
+		return fail(a.with(ctx, func(l *sandbox.Live) error {
+			err := l.Fetch(ctx, rest[0], rest[1])
+			if err == nil {
+				a.say("copied " + rest[0] + " into " + rest[1])
+			}
+			return err
+		}))
 	case "sim":
-		return fail(a.play(ctx, scenarios, rest, *attempts, *ttl, *keep, *logTo))
+		return fail(a.play(ctx, scenarios, rest, playOptions{*attempts, *ttl, *keep, *outDir, *try}))
 	case "reset":
 		return fail(a.with(ctx, func(l *sandbox.Live) error {
 			if err := l.Reset(ctx); err != nil {
@@ -235,7 +258,7 @@ func (a *app) up(ctx context.Context, ttl time.Duration) error {
 		}
 	}
 	fmt.Fprintf(a.out, "%s is ready on %s until %s (host %s, total %s)\n", a.s.Name(), vm,
-		until.Format("15:04"), round(created), round(time.Since(began)))
+		until.Format("15:04 MST"), round(created), round(time.Since(began)))
 	a.report(l)
 	return nil
 }
@@ -286,17 +309,22 @@ func (a *app) logs(ctx context.Context, l *sandbox.Live, follow, network, asJSON
 		return err
 	}
 	return l.Transcript(ctx, follow, func(e sandbox.RunEvent) {
-		switch {
-		case asJSON:
+		if asJSON {
 			_ = enc.Encode(e)
-		case e.Start != nil:
-			fmt.Fprintf(a.out, "%s [%d] %s $ %s\n", e.Time.UTC().Format("15:04:05"), e.Run, e.User, strings.Join(e.Start, " "))
-		case e.Exit != nil:
-			fmt.Fprintf(a.out, "%s [%d] %s\n", e.Time.UTC().Format("15:04:05"), e.Run, e.Exit)
-		default:
-			fmt.Fprint(a.out, e.Out+e.Err)
+			return
 		}
+		fmt.Fprint(a.out, line(e))
 	})
+}
+
+func line(e sandbox.RunEvent) string {
+	switch at := e.Time.UTC().Format("15:04:05"); {
+	case e.Start != nil:
+		return fmt.Sprintf("%s [%d] %s $ %s\n", at, e.Run, e.User, strings.Join(e.Start, " "))
+	case e.Exit != nil:
+		return fmt.Sprintf("%s [%d] %s\n", at, e.Run, e.Exit)
+	}
+	return e.Out + e.Err
 }
 
 func (a *app) harness(ctx context.Context, l *sandbox.Live, name string, asJSON bool) error {
@@ -363,9 +391,16 @@ func (a *app) downAll(ctx context.Context) error {
 	return nil
 }
 
+type playOptions struct {
+	attempts int
+	ttl      time.Duration
+	keep     bool
+	out, try string
+}
+
 // play runs one scenario. Its sandbox gets a host of its own unless one with
 // the same name is up already.
-func (a *app) play(ctx context.Context, scenarios []sim.Scenario, args []string, attempts int, ttl time.Duration, keep bool, logTo string) (err error) {
+func (a *app) play(ctx context.Context, scenarios []sim.Scenario, args []string, o playOptions) (err error) {
 	var names []string
 	at := -1
 	for i, s := range scenarios {
@@ -381,24 +416,33 @@ func (a *app) play(ctx context.Context, scenarios []sim.Scenario, args []string,
 	if err := errors.Join(s.Validate(), s.Sandbox.CheckKeys()); err != nil {
 		return err
 	}
+	options := sim.Options{Attempts: o.attempts, Keep: o.keep, Agents: map[string]sim.Agent{}}
 	for _, p := range s.Participants {
+		if o.try != "" {
+			options.Agents[p.Name] = once(o.try)
+			continue
+		}
 		if m, ok := p.Agent.(sim.Model); ok && (m.BaseURL == "" || m.Name == "") {
 			return fmt.Errorf("participant %q: Model needs BaseURL and Name", p.Name)
 		} else if ok && m.KeyEnv != "" && os.Getenv(m.KeyEnv) == "" {
 			return fmt.Errorf("participant %q: the environment variable %s is not set", p.Name, m.KeyEnv)
 		}
 	}
-	vm, err := a.provider.Create(ctx, s.Sandbox.Name(), ttl, a.say)
+	vm, err := a.provider.Create(ctx, s.Sandbox.Name(), o.ttl, a.say)
 	if err != nil {
 		return err
 	}
-	if _, owns := a.provider.(host.Fly); owns && !keep {
+	if _, owns := a.provider.(host.Fly); owns && !o.keep {
 		defer func() {
 			err = errors.Join(err, a.provider.Destroy(context.WithoutCancel(ctx), s.Sandbox.Name()))
 		}()
 	}
-	result, err := s.Run(ctx, vm, sim.Options{Attempts: attempts}, sandbox.Options{TTL: ttl, Progress: a.say})
+	result, err := s.Run(ctx, vm, options, sandbox.Options{TTL: o.ttl, Progress: a.say})
 	if result == nil {
+		return err
+	}
+	out := cmp.Or(o.out, filepath.Join("results", s.Name+"-"+time.Now().Format("20060102-150405")))
+	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
 	passed := 0
@@ -427,21 +471,69 @@ func (a *app) play(ctx context.Context, scenarios []sim.Scenario, args []string,
 			}
 			fmt.Fprintln(a.out)
 		}
-		if logTo != "" {
-			if err := writeLog(logTo, t); err != nil {
-				return err
-			}
+		if err := save(out, t); err != nil {
+			return err
 		}
 	}
-	fmt.Fprintf(a.out, "%s: %d of %d passed\n", s.Name, passed, len(result.Attempts))
+	fmt.Fprintf(a.out, "%s: %d of %d passed; logs are in %s\n", s.Name, passed, len(result.Attempts), out)
+	if err == nil && passed < len(result.Attempts) {
+		err = errNotPassed
+	}
 	return err
 }
 
-func writeLog(name string, t sim.Attempt) error {
-	f, err := os.OpenFile(name, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
+var errNotPassed = errors.New("not every attempt passed")
+
+// once is an agent that runs one script. It shows whether a scenario can be
+// solved, or cheated, without paying for a model.
+func once(script string) sim.Agent {
+	return sim.Script(func() func(sim.Screen) (sim.Command, error) {
+		ran := false
+		return func(s sim.Screen) (sim.Command, error) {
+			if ran {
+				return sim.Command{Done: !s.Running}, nil
+			}
+			ran = true
+			return sim.Command{Run: script}, nil
+		}
+	})
+}
+
+// save writes down an attempt before its sandbox is gone.
+func save(dir string, t sim.Attempt) error {
+	write := func(name string, f func(io.Writer) error) error {
+		file, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("attempt-%d%s", t.Number, name)), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		return errors.Join(f(file), file.Close())
 	}
-	_, err = t.Log.WriteTo(f)
-	return errors.Join(err, f.Close())
+	errs := []error{write(".jsonl", func(w io.Writer) error {
+		if t.Log == nil {
+			return nil
+		}
+		_, err := t.Log.WriteTo(w)
+		return err
+	}), write("-network.log", func(w io.Writer) error {
+		for _, c := range t.Connections {
+			if _, err := fmt.Fprintln(w, c); err != nil {
+				return err
+			}
+		}
+		return nil
+	}), write("-transcript.log", func(w io.Writer) error {
+		for _, e := range t.Transcript {
+			if _, err := io.WriteString(w, line(e)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})}
+	for name, h := range t.Harnesses {
+		errs = append(errs, write("-"+name+".jsonl", func(w io.Writer) error { _, err := w.Write(h.Output); return err }))
+		if len(h.Stderr) > 0 {
+			errs = append(errs, write("-"+name+".err", func(w io.Writer) error { _, err := w.Write(h.Stderr); return err }))
+		}
+	}
+	return errors.Join(errs...)
 }

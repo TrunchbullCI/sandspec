@@ -73,7 +73,11 @@ func helper(ctx context.Context, arch string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-ldflags=-s -w", "-o", out, helperPackage)
 	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0")
 	if text, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("build the helper: %w\n%s", err, bytes.TrimSpace(text))
+		err = fmt.Errorf("build the helper: %w\n%s", err, bytes.TrimSpace(text))
+		if bytes.Contains(text, []byte("missing go.sum entry")) || bytes.Contains(text, []byte("no required module")) {
+			err = fmt.Errorf("your module does not list the helper; run: go get -tool %s\n%w", helperPackage, err)
+		}
+		return "", err
 	}
 	return out, nil
 }

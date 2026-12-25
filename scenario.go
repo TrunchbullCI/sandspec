@@ -183,8 +183,8 @@ func HTTPGet(port int, path string) Do {
 	}
 }
 
-// Harness is an agent that runs a harness declared in the sandbox, such as
-// "codex". It works on its own until it is done, so it takes one turn, or acts
+// Harness is an agent that runs a harness declared in the sandbox: "codex",
+// "claude-code", or the Name of your own. It works on its own until it is done, so it takes one turn, or acts
 // throughout a [Dynamic] scenario with a [WallClock].
 type Harness string
 
@@ -262,6 +262,11 @@ func (s Scenario) Validate() error {
 		if s.Sandbox != nil && !slices.Contains(s.Sandbox.Agents(), p.User) {
 			fail("participant %q: User must name a User with Agent set, not %q", p.Name, p.User)
 		}
+		if h, ok := p.Agent.(Harness); ok && s.Sandbox != nil {
+			if all := s.Sandbox.Harnesses(); !slices.Contains(all, string(h)) {
+				fail("participant %q: the sandbox declares no harness %q, only %q", p.Name, string(h), all)
+			}
+		}
 		if _, ok := p.Agent.(Harness); ok && dynamic && d.withDefaults().Clock != (WallClock{}) {
 			fail("participant %q: a harness cannot be paused while it thinks, so it needs the WallClock", p.Name)
 		}
@@ -301,7 +306,7 @@ func (s Scenario) simulation(w *scenarioWorld) Simulation[Command, Screen] {
 				sim.Mode = m
 			}
 		} else {
-			p.Instructions = strings.TrimSpace(p.Instructions + "\n\nYou work in a Linux machine as the user " + p.User +
+			p.Instructions = strings.TrimSpace(p.Instructions + "\n\nYou work in a Linux sandbox as the user " + p.User +
 				", without root. Every command starts in your home directory in a new shell.")
 		}
 		sim.Participants = append(sim.Participants, p)
@@ -326,7 +331,13 @@ func (s Scenario) Run(ctx context.Context, host sandbox.Host, o Options, up sand
 	if err != nil {
 		return nil, err
 	}
-	defer live.Down(context.WithoutCancel(ctx))
+	defer func() {
+		if o.Keep {
+			live.Close()
+			return
+		}
+		live.Down(context.WithoutCancel(ctx))
+	}()
 	result := &Result{Simulation: s.Name}
 	var errs []error
 	for i := range max(o.Attempts, 1) {
@@ -348,6 +359,7 @@ func (s Scenario) Run(ctx context.Context, host sandbox.Host, o Options, up sand
 			a.Harnesses = w.harnesses
 		}
 		a.Connections, _ = live.Connections(ctx)
+		_ = live.Transcript(ctx, false, func(e sandbox.RunEvent) { a.Transcript = append(a.Transcript, e) })
 		result.Attempts = append(result.Attempts, a)
 		if err != nil {
 			errs = append(errs, errors.Join(fmt.Errorf("attempt %d: %w", i+1, a.Err), w.finish()))

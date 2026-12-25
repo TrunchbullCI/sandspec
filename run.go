@@ -26,6 +26,8 @@ type Options struct {
 	Agents map[string]Agent
 	// Backend starts sandboxes. It defaults to backend.Default().
 	Backend backend.Backend
+	// Keep leaves the sandbox of a Scenario running after the last attempt.
+	Keep bool
 }
 
 // Result holds every attempt of a run.
@@ -60,9 +62,10 @@ type Attempt struct {
 	// machine or the world was too slow. A wall-clock result with many of
 	// them is not a fair measurement.
 	Overruns int `json:"overruns,omitempty"`
-	// Harnesses and Connections are set by a Scenario.
+	// Harnesses, Connections and Transcript are set by a Scenario.
 	Harnesses   map[string]sandbox.HarnessResult `json:"harnesses,omitempty"`
 	Connections []sandbox.Connection             `json:"-"`
+	Transcript  []sandbox.RunEvent               `json:"-"`
 	Duration    time.Duration                    `json:"duration_ns"`
 	Log         *Log                             `json:"-"`
 	Err         error                            `json:"-"`

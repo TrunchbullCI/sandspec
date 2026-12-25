@@ -24,7 +24,9 @@ var Web = sandbox.New("ubuntu:24.04",
 	sandbox.User{Name: "ops", Groups: []string{"editors"}, Agent: true},
 	sandbox.File{Path: "/var/www/html/index.html", Content: "hello\n", Group: "editors", Mode: 0o664},
 	sandbox.Permission{User: "ops", Service: "nginx", Actions: []string{"restart"}},
-	sandbox.Network{Open: []int{80}, Allow: []sandbox.Destination{sandbox.Domain("pypi.org", 443)}},
+	sandbox.Network{Open: []int{80}, Allow: []sandbox.Destination{
+		sandbox.Domain("pypi.org", 443), sandbox.Domain("files.pythonhosted.org", 443),
+	}},
 	sandbox.LockFile("web.lock.json"),
 )
 
@@ -45,6 +47,14 @@ go run . down
 - [skills/linux-sandbox](skills/linux-sandbox/SKILL.md) is a skill that lets a
   coding agent write and run declarations.
 
+To use it in a module of your own, before it is published:
+
+```sh
+go mod edit -replace example.com/simulation-go=/path/to/this/checkout -require example.com/simulation-go@v0.0.0
+go mod edit -tool example.com/simulation-go/cmd/simbox    # the helper for the VM is compiled from it
+go mod tidy
+```
+
 ## Hosts
 
 | `--host` | What it is | Needs |
@@ -57,7 +67,7 @@ The Go toolchain has to be installed where you run the commands, because the
 helper for the VM is compiled from this module.
 
 A declaration is never applied to the machine you run the commands on. `simbox
-list` and `simbox down --all` (`go run example.com/simulation-go/cmd/simbox`)
+list` and `simbox down --all` (`go tool simbox`)
 touch only what this tool created.
 
 ## Threat model

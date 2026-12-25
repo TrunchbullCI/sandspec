@@ -32,22 +32,27 @@ cost.
 
 ### 1. Set up a module
 
-Needs the Go toolchain, and for Fly the `fly` command, signed in (`fly auth
+Needs Go 1.27.4 or newer (older ones from 1.21 download it), and for Fly the `fly` command, signed in (`fly auth
 whoami`). The library is not published, so point to a local checkout. This file is
 in it, at `skills/linux-sandbox/SKILL.md`.
 
 ```sh
 mkdir my-sandbox && cd my-sandbox && go mod init my-sandbox
+cp /path/to/checkout/skills/linux-sandbox/example/main.go .
 go mod edit -replace example.com/simulation-go=/path/to/checkout
 go mod edit -require example.com/simulation-go@v0.0.0
-# write main.go, then:
+go mod edit -tool example.com/simulation-go/cmd/simbox
 go mod tidy
+go run . check
 ```
+
+The `-tool` line is needed: the helper for the VM is compiled from your module. It
+is cached in the user's cache directory, under `simbox`.
 
 ### 2. Write the declaration
 
-Start from [example/main.go](example/main.go), a complete sandbox with a fault, a
-harness and a grader. For the exact fields run `go doc -all
+Change the copy of [example/main.go](example/main.go), a complete sandbox with a
+fault, a harness and a grader. For the exact fields run `go doc -all
 example.com/simulation-go/sandbox` in the module, and `go doc` for
 `example.com/simulation-go` and `.../harness`. Do not guess names.
 
@@ -64,7 +69,9 @@ Things that go wrong most often:
   needs a writable directory (`0o2775`).
 - **The network is closed by default.** `Open` lists ports you can reach from outside;
   `Allow` lists what the sandbox can reach. Package installs during the build are not
-  affected, and a harness reaches its provider without being listed.
+  affected, and a harness reaches its provider without being listed. A tool can need
+  more names than one: pip needs `pypi.org` and `files.pythonhosted.org`. If the
+  user's rule would break something they probably expect to work, tell them.
 - **`Run` works while services are not running.** To break something that has to be
   running, use an event in a `Scenario`.
 - **`Pip` and `Npm` need `Into(dir)` and `As(user)`**, and their runtime from `Apt`:
@@ -72,11 +79,14 @@ Things that go wrong most often:
 - **Harness versions must be exact.** Look one up with `npm view @openai/codex
   version` or `npm view @anthropic-ai/claude-code version`. `MaxTurns` and `Tools`
   work for Claude Code only; for Codex use `MaxRequests` and `Timeout`.
+- **Set `Model`** to the one the user agreed to pay for. Without it the harness
+  picks its own default.
 
 For a task to solve, declare a `sim.Scenario`: `Events` break things, `Participants`
-act, `Grader` decides. A harness takes one turn (`TurnBased{MaxSteps: 1}`) with an
-`ActionTimeout` longer than its own `Timeout`. Grade from outside with `l.Get`, and
-restart the service first, so that a repair has to be in the files.
+act, `Grader` decides. A harness is `sim.Harness("codex")` or
+`sim.Harness("claude-code")` and takes one turn, so use `TurnBased{MaxSteps: 1}`.
+Grade from outside with `l.Get`, and restart the service first, so that a repair
+has to be in the files.
 
 ### 3. Prove that it works, without a model
 
@@ -93,36 +103,49 @@ If there is a harness, `up` needs its variable to be set. For these steps any va
 will do, for example `OPENAI_API_KEY=unused go run . up`, because nothing is sent
 until the harness runs.
 
-Then solve the task yourself with exactly the agent's access. A task that its own
-user cannot solve measures nothing.
+Look around with `go run . run --root -- COMMAND` and `go run . run --as ops --
+COMMAND`. `reset` goes back to a clean copy and clears the logs.
+
+Then solve the scenario yourself with exactly the agent's access. `--try` runs a
+script as the agent's user in place of the harness, with the real events and the
+real grader. A task that its own user cannot solve, or that passes when nothing is
+done, measures nothing.
 
 ```sh
-go run . run --root -- sh -c '...the fault...'
-go run . run --as ops -- curl -s localhost        # it is broken
-go run . run --as ops -- sh -c '...the repair...'
-go run . run --as ops -- curl -s localhost        # it is repaired
-go run . reset
+go run . sim fix-nginx --keep --try '...the repair...'    # has to pass
+go run . sim fix-nginx --keep --try true                  # has to fail
 ```
+
+`sim` uses the host that is up already, and `--keep` leaves it up.
 
 ### 4. Run it
 
-After the user agreed to the cost:
+Estimate the model's cost for the question in rule 2. A small repair often takes 10
+to 40 requests. Each request sends the whole conversation again, usually 20,000 to
+50,000 tokens, most of them at the provider's lower price for cached input. Look
+up the model's current prices, give a range, and say that it is an estimate. Your
+hard limit is `MaxRequests`, not an amount of money.
+
+After the user agreed:
 
 ```sh
-go run . sim fix-nginx --attempts 1 --ttl 1h --keep --log log.jsonl
-go run . logs              # what the agent did
-go run . logs --network    # what it tried to reach, refused attempts included
-go run . fetch /srv/web out/
-go run . down
+go run . sim fix-nginx --attempts 1 --ttl 1h
 ```
 
+Every attempt leaves its files in `results/`, or in `--out DIR`: what the agent ran
+and printed (`-transcript.log`), what it tried to reach (`-network.log`), the
+harness's own event stream, and the events and grade. Without `--keep` the host is
+removed afterwards. With it, `logs`, `logs --network` and `fetch PATH DIR` still
+work, for the last attempt. End with `go run . down`.
+
 Without a scenario, `go run . run` runs the harness once in a sandbox that is up.
-Without `--keep`, `sim` removes its host afterwards, and the logs with it.
+`sim` exits with 1 unless every attempt passed; the text says whether it failed or
+broke.
 
 ### 5. Report
 
 - The result: passed or not, the grader's notes, and what the agent did in one or two
-  sentences, taken from the logs.
+  sentences, taken from the transcript.
 - The cost: machine time times the hourly price, and for a model the requests and
   tokens that the command printed. Claude Code prints its own estimate in dollars.
   For other harnesses multiply the tokens by the provider's current price. Say that

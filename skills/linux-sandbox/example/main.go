@@ -73,7 +73,7 @@ var Web = sandbox.New("ubuntu:24.04",
 var FixNginx = sim.Scenario{
 	Name:         "fix-nginx",
 	Sandbox:      Web,
-	Mode:         sim.TurnBased{MaxSteps: 1, ActionTimeout: 11 * time.Minute},
+	Mode:         sim.TurnBased{MaxSteps: 1},
 	Participants: []sim.Participant{{Name: "operator", User: "ops", Agent: sim.Harness("codex")}},
 	Events: []sim.Happening{
 		{Name: "a bad edit", Do: sim.Exec("sed -i 's/listen 80;/listen 80/' /srv/web/nginx.conf; systemctl restart web || true")},
