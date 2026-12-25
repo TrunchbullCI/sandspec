@@ -64,15 +64,12 @@ func (b *box) verify() ([]sandbox.Protection, error) {
 		{sandbox.Memory, func() (string, error) { return b.verifyMemory(proc) }},
 		{sandbox.ProcessLimit, func() (string, error) {
 			want := strconv.Itoa(b.spec.Limits.Processes)
-			return want + " processes and threads", b.expectCgroup("pids.max", want)
+			return want + " processes and threads", b.cgroup.expect("pids.max", want)
 		}},
-		{sandbox.CPU, func() (string, error) {
-			want := fmt.Sprintf("%d %d", cpuQuota(b.spec.Limits.CPUs), cpuPeriod)
-			return fmt.Sprintf("%g CPUs", b.spec.Limits.CPUs), b.expectCgroup("cpu.max", want)
-		}},
+		{sandbox.CPU, func() (string, error) { return b.verifyCPU(proc) }},
 		{sandbox.Disk, func() (string, error) { return b.verifyDisk(mounts) }},
 		{sandbox.Cleanup, func() (string, error) {
-			_, err := os.Stat(filepath.Join(cgroupMount, b.cgroup, "cgroup.kill"))
+			_, err := os.Stat(b.cgroup.file("cgroup.kill"))
 			return "the whole cgroup is killed at the end", err
 		}},
 	}
@@ -220,10 +217,10 @@ func (b *box) verifyMemory(proc string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !strings.Contains(string(data), "0::"+b.cgroup+"\n") {
+	if !strings.Contains(string(data), "0::"+b.cgroup.path+"\n") {
 		return "", fmt.Errorf("it is in cgroup %q", strings.TrimSpace(string(data)))
 	}
-	got, err := os.ReadFile(filepath.Join(cgroupMount, b.cgroup, "memory.max"))
+	got, err := os.ReadFile(b.cgroup.file("memory.max"))
 	if err != nil {
 		return "", err
 	}
@@ -233,19 +230,43 @@ func (b *box) verifyMemory(proc string) (string, error) {
 		return "", fmt.Errorf("memory.max is %q, want %d", strings.TrimSpace(string(got)), b.spec.Limits.Memory)
 	}
 	if hasSwap() {
-		if err := b.expectCgroup("memory.swap.max", "0"); err != nil {
+		if err := b.cgroup.expect("memory.swap.max", "0"); err != nil {
 			return "", err
 		}
 	}
 	return size(b.spec.Limits.Memory) + ", no swap", nil
 }
 
-func (b *box) expectCgroup(file, want string) error {
-	got, err := os.ReadFile(filepath.Join(cgroupMount, b.cgroup, file))
-	if err != nil {
-		return err
+func (b *box) verifyCPU(proc string) (string, error) {
+	detail := fmt.Sprintf("%g CPUs", b.spec.Limits.CPUs)
+	quota := cpuQuota(b.spec.Limits.CPUs)
+	if b.cgroup.fs.cpuV1 == "" {
+		return detail, b.cgroup.expect("cpu.max", fmt.Sprintf("%d %d", quota, cpuPeriod))
 	}
-	return expect(file, strings.TrimSpace(string(got)), want)
+	member, err := os.ReadFile(proc + "/cgroup")
+	if err != nil {
+		return "", err
+	}
+	inside := false
+	for line := range strings.Lines(string(member)) {
+		f := strings.SplitN(strings.TrimSpace(line), ":", 3)
+		if len(f) == 3 && slices.Contains(strings.Split(f[1], ","), "cpu") {
+			inside = f[2] == b.cgroup.path
+		}
+	}
+	if !inside {
+		return "", errors.New("it is not in its cgroup v1 CPU group")
+	}
+	for name, want := range map[string]int64{"cpu.cfs_quota_us": quota, "cpu.cfs_period_us": cpuPeriod} {
+		got, err := os.ReadFile(filepath.Join(b.cgroup.fs.cpuV1, b.cgroup.path, name))
+		if err != nil {
+			return "", err
+		}
+		if err := expect(name, strings.TrimSpace(string(got)), strconv.FormatInt(want, 10)); err != nil {
+			return "", err
+		}
+	}
+	return detail + " (cgroup v1)", nil
 }
 
 func (b *box) verifyDisk(mounts []mountInfo) (string, error) {

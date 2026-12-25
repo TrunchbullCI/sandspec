@@ -3,12 +3,11 @@ package show
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"time"
-
-	"maps"
 
 	sim "example.com/simulation-go"
 )
@@ -21,7 +20,7 @@ func Attempt(title string, a sim.Attempt) {
 		p := a.Players[name]
 		fmt.Printf("  %s: %d actions, %d rejected, %d missed", name, p.Actions, p.Rejected, p.Missed)
 		if p.IdleTicks > 0 || p.Delay > 0 {
-			fmt.Printf(", %d idle ticks, reacts in %s", p.IdleTicks, p.Delay)
+			fmt.Printf(", %d idle ticks, reacts in %s", p.IdleTicks, p.Delay.Round(time.Millisecond))
 		}
 		if p.Left != "" {
 			fmt.Printf(", left: %s", p.Left)

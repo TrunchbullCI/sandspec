@@ -339,6 +339,18 @@ func TestMemoryLimit(t *testing.T) {
 	stop(t, p)
 }
 
+func TestCPULimit(t *testing.T) {
+	sp := spec(t, "agent", "spin")
+	sp.Limits.CPUs = 0.5
+	var used float64
+	if _, err := fmt.Sscan(finish(t, start(t, open(t, sandbox.Helper{}), sp)), &used); err != nil {
+		t.Fatal(err)
+	}
+	if used < 0.2 || used > 1.3 {
+		t.Errorf("two busy threads used %.2f s of CPU in 2 s under a limit of half a CPU", used)
+	}
+}
+
 func TestDiskLimit(t *testing.T) {
 	if out := finish(t, start(t, open(t, sandbox.Helper{}), spec(t, "agent", "fill"))); out != fmt.Sprint(4<<20, " true") {
 		t.Errorf("wrote %s, want the 4 MiB limit", out)
@@ -399,9 +411,42 @@ func TestKilledHelper(t *testing.T) {
 	}
 	leftovers(t, "orphan-marker")
 	open(t, sandbox.Helper{}) // the next helper removes the old cgroup
-	groups, _ := filepath.Glob("/sys/fs/cgroup/simbox/*/*/cgroup.procs")
-	if len(groups) != 0 {
-		t.Errorf("cgroups left: %v", groups)
+	for _, root := range []string{"/sys/fs/cgroup", "/sys/fs/cgroup/unified", "/sys/fs/cgroup/cpu,cpuacct"} {
+		if groups, _ := filepath.Glob(root + "/simbox/*/*/cgroup.procs"); len(groups) != 0 {
+			t.Errorf("cgroups left: %v", groups)
+		}
+	}
+}
+
+// Killing the program that uses the library must not leave anything running.
+func TestKilledLibrary(t *testing.T) {
+	root := rootfs(t, nil)
+	if err := os.WriteFile(filepath.Join(root, "role"), roleFile(t).Data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/proc/self/exe", "library", root)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line := make([]byte, 64)
+	n, _ := out.Read(line)
+	cmd.Process.Kill()
+	cmd.Wait()
+	if got := strings.TrimSpace(string(line[:n])); got != "started <nil>" {
+		t.Fatalf("library: %q", got)
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if exec.Command("pgrep", "-f", "deserted-marker").Run() != nil {
+			break
+		}
+	}
+	leftovers(t, "deserted-marker")
+	if out, err := exec.Command("pgrep", "-x", "simbox").Output(); err == nil {
+		t.Errorf("a helper is still running: %s", out)
 	}
 }
 

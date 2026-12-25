@@ -36,7 +36,7 @@ type box struct {
 
 	image    string
 	enforced []sandbox.Protection
-	cgroup   string
+	cgroup   *cgroup
 	cmd      *exec.Cmd
 	control  *os.File
 	netns    *os.File
@@ -102,7 +102,7 @@ func (b *box) start(spec json.RawMessage) error {
 		return err
 	}
 	if b.cgroup, err = b.server.group.create(b.id, b.spec.Limits); err != nil {
-		return protectionError(sandbox.Memory, fmt.Errorf("create cgroup: %w", err))
+		return err
 	}
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return err
@@ -190,11 +190,11 @@ func (b *box) fork() error {
 		return err
 	}
 	defer stderrW.Close()
-	cgroup, err := os.Open(filepath.Join(cgroupMount, b.cgroup))
+	dir, err := os.Open(b.cgroup.file(""))
 	if err != nil {
 		return err
 	}
-	defer cgroup.Close()
+	defer dir.Close()
 
 	cmd := exec.Command("/proc/self/exe", "init")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinR, stdoutW, stderrW
@@ -204,7 +204,7 @@ func (b *box) fork() error {
 		Cloneflags: unix.CLONE_NEWNS | unix.CLONE_NEWPID | unix.CLONE_NEWNET |
 			unix.CLONE_NEWIPC | unix.CLONE_NEWUTS | unix.CLONE_NEWCGROUP,
 		UseCgroupFD: true,
-		CgroupFD:    int(cgroup.Fd()),
+		CgroupFD:    int(dir.Fd()),
 		Pdeathsig:   unix.SIGKILL,
 		Setsid:      true,
 	}
@@ -212,6 +212,9 @@ func (b *box) fork() error {
 		return protectionError(sandbox.Processes, fmt.Errorf("create namespaces: %w", err))
 	}
 	b.cmd = cmd
+	if err := b.cgroup.add(cmd.Process.Pid); err != nil {
+		return protectionError(sandbox.CPU, err)
+	}
 	return nil
 }
 
@@ -278,7 +281,7 @@ func (b *box) run() {
 	wg.Go(func() { relay(wire.Errors, b.stderr) })
 	wg.Wait()
 	_ = b.cmd.Wait() // the exit is read from ProcessState
-	exit := sandbox.Exit{Code: b.cmd.ProcessState.ExitCode(), OutOfMemory: outOfMemory(b.cgroup)}
+	exit := sandbox.Exit{Code: b.cmd.ProcessState.ExitCode(), OutOfMemory: b.cgroup.outOfMemory()}
 	if status, ok := b.cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 		exit.Signal = unix.SignalName(status.Signal())
 	}
@@ -298,11 +301,11 @@ func (b *box) stop() error {
 		}
 		if b.started {
 			// run reports the exit before the cgroup and its counters go.
-			_ = os.WriteFile(filepath.Join(cgroupMount, b.cgroup, "cgroup.kill"), []byte("1"), 0)
+			_ = b.cgroup.kill()
 			<-b.exited
 		}
-		if b.cgroup != "" {
-			if err := removeCgroup(b.cgroup); err != nil {
+		if b.cgroup != nil {
+			if err := b.cgroup.remove(); err != nil {
 				b.stopErr = fmt.Errorf("sandbox %q: %w", b.spec.Name, err)
 			}
 		}

@@ -230,10 +230,13 @@ func (s Simulation[A, O]) play(ctx context.Context, l *launcher, m *match[A, O])
 		return err
 	}
 	m.world = world
+	var services []*box
 	for _, p := range s.Services {
-		if _, err := l.start(ctx, p.Name, p); err != nil {
+		b, err := l.start(ctx, p.Name, p)
+		if err != nil {
 			return err
 		}
+		services = append(services, b)
 	}
 	defer func() {
 		cancel()
@@ -265,6 +268,13 @@ func (s Simulation[A, O]) play(ctx context.Context, l *launcher, m *match[A, O])
 	}
 	if err != nil {
 		return err
+	}
+	for _, b := range services {
+		select {
+		case <-b.proc.Done():
+			return fmt.Errorf("service %q ended during the attempt: %s", b.name, b.proc.Exit())
+		default:
+		}
 	}
 	m.add(Event{Type: EventEnd, Reason: string(m.end), Forfeits: m.forfeits, Outcome: m.outcome})
 	return nil

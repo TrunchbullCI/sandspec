@@ -215,7 +215,10 @@ type boxDefaults struct {
 func (s Simulation[A, O]) boxDefaults() boxDefaults {
 	d := boxDefaults{
 		image: s.Image, rootfs: s.RootFS, private: s.Private,
-		limits: s.Limits.or(DefaultLimits), peers: []string{worldName},
+		limits: s.Limits.or(DefaultLimits),
+	}
+	if _, ok := s.World.(inSandbox[A, O]); ok {
+		d.peers = append(d.peers, worldName)
 	}
 	for _, p := range s.Services {
 		d.peers = append(d.peers, p.Name)

@@ -18,6 +18,13 @@ func platform(name string) bool {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "prepare":
+		done, err := box.Prepare()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(done)
 	case "init":
 		box.Init()
 	case "probe":

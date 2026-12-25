@@ -8,8 +8,11 @@ import (
 )
 
 const usage = `usage: simbox doctor [-json]
+       simbox prepare
 
-Checks whether this machine can run sandboxes and says what to fix.
+doctor checks whether this machine can run sandboxes and says what to fix.
+prepare moves unused cgroup v1 controllers to v2 until the next boot. Only
+machines where doctor asks for it need it, such as Fly Machines.
 `
 
 func main() {

@@ -361,6 +361,19 @@ func TestProcessCrash(t *testing.T) {
 	}
 }
 
+// A broken service is the simulation's fault, so nobody is graded on it.
+func TestServiceCrashIsNotGraded(t *testing.T) {
+	s := raceIn(TurnBased{}, slow(500*time.Millisecond))
+	crashing := role("crash")
+	crashing.Name = "shop"
+	s.Services = []Process{crashing}
+	s.Grader = GradeFunc(func(Record) (Grade, error) { return Grade{Pass: true}, nil })
+	r, err := s.Run(t.Context(), Options{Backend: newLocalBackend()})
+	if err == nil || !strings.Contains(err.Error(), "service \"shop\" ended") || r.Attempts[0].Grade != nil {
+		t.Fatalf("err %v, grade %+v", err, r.Attempts[0].Grade)
+	}
+}
+
 // An answer to a turn that timed out must not count for the next turn.
 func TestLateAnswerIsDropped(t *testing.T) {
 	a := mustRun(t, raceIn(TurnBased{ActionTimeout: 300 * time.Millisecond, Missing: NoOp, MaxSteps: 2}, role("late")),

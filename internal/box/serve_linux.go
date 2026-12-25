@@ -50,6 +50,9 @@ func Serve(in io.Reader, out io.Writer) error {
 	}
 	defer s.group.remove()
 
+	// If the library dies, writing to it must fail instead of ending the
+	// helper before it has cleaned up.
+	signal.Notify(make(chan os.Signal, 1), unix.SIGPIPE)
 	ctx, cancel := signal.NotifyContext(context.Background(), unix.SIGINT, unix.SIGTERM, unix.SIGHUP)
 	defer cancel()
 	requests := make(chan wire.Request)

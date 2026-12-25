@@ -44,21 +44,14 @@ func Doctor() []Check {
 	add("kernel", true, fmt.Sprintf("Linux %s, %s, %d CPUs", unix.ByteSliceToString(uts.Release[:]), runtime.GOARCH, runtime.NumCPU()), "")
 	add("root", os.Geteuid() == 0, fmt.Sprintf("running as user %d", os.Geteuid()), "run the helper as root, for example with sudo")
 
-	available, err := controllers()
-	var missing []string
-	for _, name := range []string{"cpu", "memory", "pids"} {
-		if !slices.Contains(available, name) {
-			missing = append(missing, name)
+	if c, err := findCgroups(); err != nil {
+		add("cgroups", false, err.Error(), "run \"simbox prepare\" as root after each boot; it moves unused controllers to cgroup v2")
+	} else {
+		detail := fmt.Sprintf("v2 at %s: %s", c.v2, strings.Join(c.controllers, " "))
+		if c.cpuV1 != "" {
+			detail += "; cpu from v1 at " + c.cpuV1
 		}
-	}
-	switch {
-	case err != nil:
-		add("cgroup v2", false, err.Error(), "mount it: mount -t cgroup2 none "+cgroupMount)
-	case len(missing) > 0:
-		add("cgroup v2", false, "missing controllers: "+strings.Join(missing, " "),
-			"if cgroup v1 holds them, unmount the v1 hierarchies or boot with cgroup_no_v1=all")
-	default:
-		add("cgroup v2", true, "controllers: "+strings.Join(available, " "), "")
+		add("cgroups", true, detail, "")
 	}
 
 	// Asking for the filesystem loads its module. The mount itself fails.

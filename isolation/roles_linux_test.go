@@ -3,6 +3,7 @@ package isolation
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	sim "example.com/simulation-go"
+	"example.com/simulation-go/sandbox"
 )
 
 // roles are what this test binary does when it runs inside a sandbox.
@@ -38,9 +40,26 @@ var roles = map[string]func(args []string){
 	"fork-bomb": func([]string) { forkBomb() },
 	"sleep":     func([]string) { time.Sleep(time.Hour) },
 	"hog":       func([]string) { hog() },
+	"spin":      func([]string) { spin() },
 	"fill":      func([]string) { fill() },
 	"daemon":    func([]string) { leaveDaemon() },
+	"library":   library,
 	"flood":     func([]string) { flood() },
+}
+
+// library stands in for a program that uses the library and gets killed.
+func library(args []string) {
+	s, err := sandbox.Helper{}.Open(context.Background())
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	_, err = s.Start(context.Background(), sandbox.Spec{
+		Name: "agent", RootFS: args[0], Command: []string{"/role", "flood", "deserted-marker"},
+		Limits: sandbox.Limits{Memory: 128 << 20, CPUs: 1, Processes: 32, Disk: 1 << 20},
+	})
+	fmt.Println("started", err)
+	time.Sleep(time.Hour)
 }
 
 // printLines ends with "done", so a role that never ran cannot look like one
@@ -271,6 +290,27 @@ func hog() {
 	for {
 		keep = append(keep, bytes.Repeat([]byte{1}, 1<<20))
 	}
+}
+
+// spin keeps two threads busy for two seconds and prints the CPU time used.
+func spin() {
+	end := time.Now().Add(2 * time.Second)
+	done := make(chan struct{})
+	for range 2 {
+		go func() {
+			for time.Now().Before(end) {
+			}
+			done <- struct{}{}
+		}()
+	}
+	<-done
+	<-done
+	var u unix.Rusage
+	if err := unix.Getrusage(unix.RUSAGE_SELF, &u); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(float64(u.Utime.Nano()+u.Stime.Nano()) / 1e9)
 }
 
 func fill() {
