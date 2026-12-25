@@ -1,0 +1,330 @@
+// Package cli turns a declaration into a command line program:
+//
+//	func main() { cli.Main(Shop) }
+package cli
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"example.com/simulation-go/host"
+	"example.com/simulation-go/sandbox"
+)
+
+const usage = `usage: %s <command> [flags]
+
+  check                      find mistakes without running anything
+  up                         create a host, build the sandbox, start and verify it
+  run --as USER -- COMMAND   run a command as an agent; --root runs it as root
+  run                        run the declared harness; it spends money on your key
+  reset                      go back to a clean copy
+  logs [-f] [--network]      what agents printed, or what they tried to reach
+  fetch PATH DIR             copy files out
+  down                       remove the sandbox and its host
+  list                       sandboxes that this tool created
+  down --all                 remove all of them
+
+flags for all: --host fly|lima|ssh:USER@HOST (or SIMBOX_HOST; fly by default)
+flags for up:  --ttl 1h, --region iad, --size shared-cpu-2x, --memory 2048,
+               --throwaway (needed for ssh: setup runs as root there)
+`
+
+// Main runs the command line of one sandbox and exits.
+func Main(s *sandbox.Sandbox) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := Run(ctx, s, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+type app struct {
+	s        *sandbox.Sandbox
+	out, err io.Writer
+	provider host.Provider
+}
+
+// Run runs one command and returns the exit code: 0 for success, 1 for a
+// failure, 2 for wrong usage, or that of a command run in the sandbox. Without
+// a sandbox only list and "down --all" work.
+func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr io.Writer) int {
+	a := &app{s: s, out: stdout, err: stderr}
+	wrong := func(err error) int {
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+		}
+		fmt.Fprintf(stderr, usage, cmp.Or(program(s), "simbox"))
+		return 2
+	}
+	if len(args) == 0 {
+		return wrong(nil)
+	}
+	command := args[0]
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	where := fs.String("host", cmp.Or(os.Getenv("SIMBOX_HOST"), "fly"), "")
+	throwaway := fs.Bool("throwaway", os.Getenv("SIMBOX_THROWAWAY") == "1", "")
+	region, size, memory := fs.String("region", "", ""), fs.String("size", "", ""), fs.Int("memory", 0, "")
+	ttl := fs.Duration("ttl", time.Hour, "")
+	all := fs.Bool("all", false, "")
+	user, root := fs.String("as", "", ""), fs.Bool("root", false, "")
+	dir, timeout := fs.String("dir", "", ""), fs.Duration("timeout", 0, "")
+	harness := fs.String("harness", "", "")
+	follow, network, asJSON := fs.Bool("f", false, ""), fs.Bool("network", false, ""), fs.Bool("json", false, "")
+	if err := fs.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return wrong(nil)
+		}
+		return wrong(err)
+	}
+	rest := fs.Args()
+	kind, target, _ := strings.Cut(*where, ":")
+	switch kind {
+	case "fly":
+		a.provider = host.Fly{Region: *region, Size: *size, Memory: *memory}
+	case "lima":
+		a.provider = host.Lima{Instance: target}
+	case "ssh":
+		a.provider = host.SSH{Target: target, Throwaway: *throwaway}
+	default:
+		return wrong(fmt.Errorf("unknown host %q", *where))
+	}
+	fail := func(err error) int {
+		if err == nil {
+			return 0
+		}
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	switch {
+	case command == "list":
+		return fail(a.list(ctx))
+	case command == "down" && *all:
+		return fail(a.downAll(ctx))
+	case s == nil:
+		return wrong(nil)
+	case command != "run" && command != "fetch" && len(rest) > 0:
+		return wrong(fmt.Errorf("unexpected argument %q", rest[0]))
+	}
+	switch command {
+	case "check":
+		if err := s.Check(); err != nil {
+			fmt.Fprintf(stderr, "the declaration has mistakes:\n%v\n", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "the declaration is fine")
+		return 0
+	case "up":
+		return fail(a.up(ctx, *ttl))
+	case "down":
+		return fail(a.provider.Destroy(ctx, s.Name()))
+	case "fetch":
+		if len(rest) != 2 {
+			return wrong(errors.New("fetch needs a path in the sandbox and a directory here"))
+		}
+		return fail(a.with(ctx, func(l *sandbox.Live) error { return l.Fetch(ctx, rest[0], rest[1]) }))
+	case "reset":
+		return fail(a.with(ctx, func(l *sandbox.Live) error {
+			if err := l.Reset(ctx); err != nil {
+				return err
+			}
+			a.report(l)
+			return nil
+		}))
+	case "logs":
+		return fail(a.with(ctx, func(l *sandbox.Live) error { return a.logs(ctx, l, *follow, *network, *asJSON) }))
+	case "run":
+		if len(rest) > 0 && (*user == "") == !*root {
+			return wrong(errors.New("say who runs the command with --as USER, or --root"))
+		}
+		if len(rest) == 0 && (*user != "" || *root) {
+			return wrong(errors.New("there is no command after --"))
+		}
+		code := 0
+		err := a.with(ctx, func(l *sandbox.Live) error {
+			if len(rest) == 0 {
+				return a.harness(ctx, l, *harness, *asJSON)
+			}
+			r, err := l.Run(ctx, sandbox.Cmd{User: *user, Args: rest, Dir: *dir, Timeout: *timeout, Stdin: input(), Stdout: stdout, Stderr: stderr})
+			code = r.Exit.Code
+			if err == nil && (r.Exit.Signal != "" || r.Exit.Reason != "") {
+				fmt.Fprintln(stderr, r.Exit)
+				code = max(code, 1)
+			}
+			return err
+		})
+		if err != nil {
+			return fail(err)
+		}
+		return code
+	}
+	return wrong(fmt.Errorf("unknown command %q", command))
+}
+
+func program(s *sandbox.Sandbox) string {
+	if s == nil {
+		return ""
+	}
+	return "go run ."
+}
+
+// input is standard input when something is piped into it.
+func input() io.Reader {
+	if info, err := os.Stdin.Stat(); err == nil && info.Mode()&os.ModeCharDevice == 0 {
+		return os.Stdin
+	}
+	return nil
+}
+
+func (a *app) say(text string) { fmt.Fprintln(a.err, text) }
+
+func (a *app) up(ctx context.Context, ttl time.Duration) error {
+	if err := a.s.Check(); err != nil {
+		return fmt.Errorf("the declaration has mistakes:\n%w", err)
+	}
+	began := time.Now()
+	vm, err := a.provider.Create(ctx, a.s.Name(), ttl, a.say)
+	if err != nil {
+		return err
+	}
+	created := time.Since(began)
+	l, err := a.s.Up(ctx, vm, sandbox.Options{TTL: ttl, Progress: a.say})
+	if err != nil {
+		return fmt.Errorf("%w\nthe host is still there for another try; \"down\" removes it", err)
+	}
+	defer l.Close()
+	fmt.Fprintf(a.out, "%s is ready on %s until %s (host %s, total %s)\n", a.s.Name(), vm,
+		time.Now().Add(ttl).Format("15:04"), round(created), round(time.Since(began)))
+	a.report(l)
+	return nil
+}
+
+func round(d time.Duration) time.Duration { return d.Round(10 * time.Millisecond) }
+
+func (a *app) report(l *sandbox.Live) {
+	r := l.Report()
+	fmt.Fprintf(a.out, "built %d layers in %s, booted in %s, verified in %s\nbase %s, %s\n", r.Built, round(r.Build), round(r.Boot), round(r.Verify), r.Base, r.Arch)
+	for _, p := range r.Limits {
+		fmt.Fprintf(a.out, "  %-14s %s\n", p.Name, p.Detail)
+	}
+	for _, n := range r.Notices {
+		fmt.Fprintln(a.out, "note:", n)
+	}
+}
+
+func (a *app) with(ctx context.Context, f func(*sandbox.Live) error) error {
+	vm, err := a.provider.Find(ctx, a.s.Name())
+	if err != nil {
+		return err
+	}
+	l, err := a.s.Attach(ctx, vm)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	return f(l)
+}
+
+func (a *app) logs(ctx context.Context, l *sandbox.Live, follow, network, asJSON bool) error {
+	enc := json.NewEncoder(a.out)
+	if network {
+		show := func(c sandbox.Connection) {
+			if asJSON {
+				_ = enc.Encode(c.Connection)
+				return
+			}
+			fmt.Fprintln(a.out, c)
+		}
+		if follow {
+			return l.FollowConnections(ctx, show)
+		}
+		list, err := l.Connections(ctx)
+		for _, c := range list {
+			show(c)
+		}
+		return err
+	}
+	return l.Transcript(ctx, follow, func(e sandbox.RunEvent) {
+		switch {
+		case asJSON:
+			_ = enc.Encode(e)
+		case e.Start != nil:
+			fmt.Fprintf(a.out, "%s [%d] %s $ %s\n", e.Time.UTC().Format("15:04:05"), e.Run, e.User, strings.Join(e.Start, " "))
+		case e.Exit != nil:
+			fmt.Fprintf(a.out, "%s [%d] %s\n", e.Time.UTC().Format("15:04:05"), e.Run, e.Exit)
+		default:
+			fmt.Fprint(a.out, e.Out+e.Err)
+		}
+	})
+}
+
+func (a *app) harness(ctx context.Context, l *sandbox.Live, name string, asJSON bool) error {
+	r, err := l.RunHarness(ctx, name, a.err)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return json.NewEncoder(a.out).Encode(map[string]any{
+			"summary": r.Summary, "exit": r.Exit, "requests": r.Requests, "seconds": r.Duration.Seconds(),
+		})
+	}
+	fmt.Fprintf(a.out, "%s\n\n%s in %s, %d requests, %d tokens in, %d out", r.Text, r.Exit, round(r.Duration), r.Requests, r.InputTokens, r.OutputTokens)
+	if r.CostUSD > 0 {
+		fmt.Fprintf(a.out, ", about $%.2f by its own estimate", r.CostUSD)
+	}
+	fmt.Fprintln(a.out)
+	if !r.Done {
+		return fmt.Errorf("the harness did not finish: %s", r.Error)
+	}
+	return nil
+}
+
+func (a *app) list(ctx context.Context) error {
+	all, err := a.provider.List(ctx)
+	if err != nil {
+		return err
+	}
+	if len(all) == 0 {
+		fmt.Fprintf(a.out, "no sandboxes on %s\n", a.provider.Name())
+		return nil
+	}
+	slices.SortFunc(all, func(x, y host.Entry) int { return strings.Compare(x.Name, y.Name) })
+	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tHOST\tID\tSTATE\tEXPIRES")
+	for _, e := range all {
+		expires := "-"
+		if !e.Expires.IsZero() {
+			expires = "in " + time.Until(e.Expires).Round(time.Minute).String()
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", e.Name, e.Provider, e.ID, e.State, expires)
+	}
+	return w.Flush()
+}
+
+func (a *app) downAll(ctx context.Context) error {
+	all, err := a.provider.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, e := range all {
+		if err := a.provider.Destroy(ctx, e.Name); err != nil {
+			return err
+		}
+		fmt.Fprintln(a.out, "removed", e.Name)
+	}
+	if f, ok := a.provider.(host.Fly); ok {
+		return f.RemoveApp(ctx)
+	}
+	return nil
+}

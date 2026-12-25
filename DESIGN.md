@@ -30,6 +30,7 @@ var Shop = sandbox.New("ubuntu:24.04",
 	sandbox.Service{Name: "tidy", User: "shop", Exec: "/usr/bin/find /srv/shop/data -mtime +1 -delete", Type: "oneshot", Disabled: true},
 	sandbox.Timer{Name: "tidy", Calendar: "hourly"},
 	sandbox.Permission{User: "ops", Service: "shop", Actions: []string{"restart"}},
+	sandbox.Permission{User: "ops", Service: "nginx", Actions: []string{"start", "restart"}},
 
 	sandbox.Network{
 		Open: []int{80}, // ports of the sandbox that you can reach from outside
@@ -225,9 +226,10 @@ var FixTheShop = sim.Scenario{
 		Agent:        sim.Model{BaseURL: "https://api.example.com/v1", Name: "some-model", KeyEnv: "API_KEY"},
 	}},
 	Events: []sim.Event{
-		// Without a time these happen before the first turn.
-		{Name: "wrong mode", Do: sim.Exec("chmod 600 /srv/shop/app.py && chown root: /srv/shop/app.py && systemctl restart shop")},
-		{Name: "blocked port", Do: sim.Exec("iptables -I INPUT -p tcp --dport 80 -j DROP")},
+		// Without a time these happen before the first turn. The agent has a
+		// way to fix each: it can write app.py and may restart the service.
+		{Name: "a typo", Do: sim.Exec("sed -i 's/PORT/PROT/' /srv/shop/app.py && systemctl restart shop")},
+		{Name: "a file nobody can read", Do: sim.Exec("rm /srv/shop/data/menu.json && ln -s /nowhere /srv/shop/data/menu.json")},
 		{Name: "a deploy goes wrong", Turn: 5, Do: sim.KillService("shop")},
 	},
 	Grader: sim.Inspect(func(ctx context.Context, s *sandbox.Live, r sim.Record) (sim.Grade, error) {
@@ -254,7 +256,7 @@ var KeepItUp = sim.Scenario{
 		{Name: "crash", At: 30 * time.Second, Do: sim.KillService("shop")},
 		{Name: "disk fills", At: 90 * time.Second, Do: sim.FillDisk("/srv/shop/data/core", 400<<20)},
 		{Name: "rush", At: 2 * time.Minute, Do: sim.Traffic{Port: 80, Path: "/", Requests: 500}.Send},
-		{Name: "second crash", When: sim.Passing("site", 30*time.Second), Do: sim.KillService("nginx")},
+		{Name: "second crash", When: sim.Passing("site", 30*time.Second), Do: sim.StopService("nginx")},
 	},
 	Checks: []sim.Check{{Name: "site", Probe: sim.HTTPGet(80, "/")}}, // sampled every tick
 	Grader: sim.Inspect(func(_ context.Context, _ *sandbox.Live, r sim.Record) (sim.Grade, error) {
@@ -263,6 +265,11 @@ var KeepItUp = sim.Scenario{
 	}),
 }
 ```
+
+Everything that breaks can be repaired as `ops`: it may restart `shop` and
+`nginx`, and it owns enough of `/srv/shop/data` to delete the file that fills the
+disk. A test solves every demo as the agent's own user, so none asks for more
+than the declaration grants.
 
 With `WallClock` thinking costs time. With `Stepped` the whole sandbox is frozen while
 an agent thinks. Kernel clocks keep counting while it is frozen, so a timer may

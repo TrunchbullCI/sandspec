@@ -1,0 +1,260 @@
+// Package host provides throwaway Linux VMs for sandboxes: Fly Machines, any
+// machine over SSH, and Lima on a Mac.
+package host
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"example.com/simulation-go/sandbox"
+)
+
+// VM is a machine a sandbox can run on.
+type VM interface {
+	sandbox.Host
+	fmt.Stringer
+}
+
+// Provider creates and removes VMs. It only ever lists or removes the ones it
+// created.
+type Provider interface {
+	// Name is "fly", "lima" or "ssh".
+	Name() string
+	// Create returns a VM that removes itself after ttl, if the provider
+	// owns the VM at all.
+	Create(ctx context.Context, name string, ttl time.Duration, progress func(string)) (VM, error)
+	// Find returns the VM created under a name.
+	Find(ctx context.Context, name string) (VM, error)
+	List(ctx context.Context) ([]Entry, error)
+	Destroy(ctx context.Context, name string) error
+}
+
+// Entry is one VM in a list.
+type Entry struct {
+	Name     string
+	Provider string
+	ID       string
+	State    string
+	Expires  time.Time // zero when the VM does not expire
+}
+
+const (
+	helperPackage = "example.com/simulation-go/cmd/simbox"
+	remoteHelper  = "/usr/local/bin/simbox"
+)
+
+// helper returns the helper for a Linux architecture. SIMBOX_HELPER_<ARCH>
+// names a ready one; otherwise it is compiled with the Go toolchain from the
+// module that the calling program uses.
+func helper(ctx context.Context, arch string) (string, error) {
+	if p := os.Getenv("SIMBOX_HELPER_" + strings.ToUpper(arch)); p != "" {
+		return p, nil
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	out := filepath.Join(cache, "simbox", "simbox-linux-"+arch)
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-ldflags=-s -w", "-o", out, helperPackage)
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0")
+	if text, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build the helper: %w\n%s", err, bytes.TrimSpace(text))
+	}
+	return out, nil
+}
+
+func fileHash(name string) (string, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// machine runs commands on a VM as root.
+type machine struct {
+	// shell returns the local command line that runs a script there.
+	shell func(script string) []string
+	// upload copies a local file there. When nil, it goes through shell.
+	upload func(ctx context.Context, from, to string) error
+	label  string
+}
+
+func (m *machine) String() string { return m.label }
+
+func (m *machine) run(ctx context.Context, script string) (string, error) {
+	argv := m.shell(script)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("%s: %w: %s", m.label, err, bytes.TrimSpace(append(out, stderr.Bytes()...)))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// install puts the helper on the VM, unless the same one is there.
+func (m *machine) install(ctx context.Context, progress func(string)) error {
+	out, err := m.run(ctx, "uname -sm; id -u; sha256sum "+remoteHelper+" 2>/dev/null || true")
+	if err != nil {
+		return err
+	}
+	f := strings.Fields(out)
+	if len(f) < 3 || f[0] != "Linux" {
+		return fmt.Errorf("%s is not a Linux machine: %q", m.label, out)
+	}
+	arch, ok := map[string]string{"x86_64": "amd64", "aarch64": "arm64"}[f[1]]
+	if !ok {
+		return fmt.Errorf("%s has an unsupported processor: %s", m.label, f[1])
+	}
+	if f[2] != "0" {
+		return fmt.Errorf("%s: setup needs root there", m.label)
+	}
+	local, err := helper(ctx, arch)
+	if err != nil {
+		return err
+	}
+	want, err := fileHash(local)
+	if err != nil {
+		return err
+	}
+	if len(f) > 3 && f[3] == want {
+		return nil
+	}
+	if progress != nil {
+		progress("copying the helper to " + m.label)
+	}
+	tmp := "/tmp/simbox-" + want[:12]
+	if m.upload != nil {
+		err = m.upload(ctx, local, tmp)
+	} else {
+		err = m.pipe(ctx, local, tmp)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = m.run(ctx, fmt.Sprintf("echo '%s  %s' | sha256sum -c - >/dev/null && install -m 0755 %s %s && rm -f %s", want, tmp, tmp, remoteHelper, tmp))
+	return err
+}
+
+func (m *machine) pipe(ctx context.Context, from, to string) error {
+	f, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	argv := m.shell("cat > " + to)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Stdin = f
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("copy to %s: %w: %s", m.label, err, bytes.TrimSpace(out))
+	}
+	return nil
+}
+
+// Connect starts "simbox connect" there and speaks to it over its standard
+// input and output.
+func (m *machine) Connect(ctx context.Context) (io.ReadWriteCloser, error) {
+	argv := m.shell("exec " + remoteHelper + " connect")
+	cmd := exec.Command(argv[0], argv[1:]...)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	c := &connection{Reader: out, WriteCloser: in, cmd: cmd, label: m.label}
+	cmd.Stderr = &c.stderr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	context.AfterFunc(ctx, func() { c.Close() })
+	return c, nil
+}
+
+type connection struct {
+	io.Reader
+	io.WriteCloser
+	cmd    *exec.Cmd
+	stderr lockedBuffer
+	label  string
+	once   sync.Once
+}
+
+func (c *connection) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	if err != nil {
+		if text := c.stderr.String(); text != "" {
+			err = fmt.Errorf("%s: %w: %s", c.label, err, text)
+		}
+	}
+	return n, err
+}
+
+func (c *connection) Close() error {
+	c.once.Do(func() {
+		c.WriteCloser.Close()
+		done := make(chan struct{})
+		go func() {
+			_ = c.cmd.Wait() // the helper's daemon is what matters, not this
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			_ = c.cmd.Process.Kill()
+			<-done
+		}
+	})
+	return nil
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.b.Len() < 64<<10 {
+		l.b.Write(p)
+	}
+	return len(p), nil
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.TrimSpace(l.b.String())
+}
+
+// quit stops the helper on a VM that outlives its sandbox.
+func (m *machine) quit(ctx context.Context) error {
+	_, err := m.run(ctx, "test ! -x "+remoteHelper+" || "+remoteHelper+" quit")
+	return err
+}
+
+var errNone = errors.New("there is no sandbox with that name")

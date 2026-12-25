@@ -278,6 +278,7 @@ func (c *cgroup) remove() error {
 	deadline := time.Now().Add(10 * time.Second)
 	for _, dir := range dirs {
 		for {
+			removeNested(dir)
 			err := os.Remove(dir)
 			if err == nil || errors.Is(err, os.ErrNotExist) {
 				break
@@ -289,6 +290,59 @@ func (c *cgroup) remove() error {
 		}
 	}
 	return nil
+}
+
+// removeNested removes the groups that systemd or a command made inside.
+func removeNested(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.IsDir() {
+			removeNested(filepath.Join(dir, e.Name()))
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// child makes a group under this one, without limits of its own.
+func (c *cgroup) child(name string) (*cgroup, error) {
+	n := &cgroup{c.fs, filepath.Join(c.path, name)}
+	err := os.Mkdir(n.file(""), 0o755)
+	if c.fs.cpuV1 != "" {
+		err = errors.Join(err, os.Mkdir(filepath.Join(c.fs.cpuV1, n.path), 0o755))
+	}
+	return n, err
+}
+
+// share lets systemd and commands split the limits of this group further.
+func (c *cgroup) share() error {
+	controllers := "+memory +pids"
+	if c.fs.cpuV1 == "" {
+		controllers += " +cpu"
+	}
+	return errors.Join(
+		// One greedy process must not take the whole sandbox with it.
+		os.WriteFile(c.file("memory.oom.group"), []byte("0"), 0),
+		os.WriteFile(c.file("cgroup.subtree_control"), []byte(controllers), 0),
+	)
+}
+
+func (c *cgroup) freeze(frozen bool) error {
+	value := "0"
+	if frozen {
+		value = "1"
+	}
+	if err := os.WriteFile(c.file("cgroup.freeze"), []byte(value), 0); err != nil {
+		return err
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		events, err := os.ReadFile(c.file("cgroup.events"))
+		if err != nil || bytes.Contains(events, []byte("frozen "+value+"\n")) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return errors.New("the sandbox did not freeze in time")
+		}
+	}
 }
 
 func (c *cgroup) outOfMemory() bool {

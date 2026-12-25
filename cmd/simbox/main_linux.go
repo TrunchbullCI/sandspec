@@ -25,8 +25,32 @@ func platform(name string) bool {
 			os.Exit(1)
 		}
 		fmt.Println(done)
+	case "connect", "daemon":
+		run := box.Connect
+		if name == "daemon" {
+			run = box.Daemon
+		}
+		if err := run(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "quit", "status":
+		run := box.Quit
+		if name == "status" {
+			run = box.Status
+		}
+		if err := run(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "init":
 		box.Init()
+	case "sysinit":
+		box.SystemInit()
+	case "enter":
+		box.Enter()
+	case "build":
+		box.Build()
 	case "probe":
 		box.Probe()
 	default:

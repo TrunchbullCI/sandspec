@@ -155,7 +155,7 @@ const (
 
 // applyLayer writes one layer. os.Root keeps every operation inside the
 // directory, whatever the names and links in the archive say. Device files,
-// set-user-ID bits and extended attributes are dropped.
+// extended attributes, and the set-user-ID bits of files are dropped.
 func applyLayer(root *os.Root, r io.Reader, left *int64) error {
 	written := map[string]bool{}
 	tr := tar.NewReader(r)
@@ -195,7 +195,12 @@ func applyEntry(root *os.Root, r io.Reader, h *tar.Header, written map[string]bo
 			return err
 		}
 	}
-	mode := h.FileInfo().Mode().Perm()
+	mode := h.FileInfo().Mode()
+	if h.Typeflag == tar.TypeDir {
+		mode &= fs.ModePerm | fs.ModeSticky | fs.ModeSetgid
+	} else {
+		mode = mode.Perm()
+	}
 	switch h.Typeflag {
 	case tar.TypeDir:
 		if err := root.MkdirAll(name, 0o755); err != nil {

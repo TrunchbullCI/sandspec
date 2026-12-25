@@ -1,0 +1,121 @@
+// Package sandbox declares a Linux machine and runs it on a throwaway VM.
+//
+// [New] takes a base image and items: packages, users, files, systemd
+// services, network rules, coding agents. [Sandbox.Up] builds it as root,
+// boots systemd in it and checks that it matches. Agents then work in it as
+// ordinary users. Root belongs to setup and never to an agent.
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+)
+
+// Sandbox is a declaration. It does nothing by itself.
+type Sandbox struct{ spec spec }
+
+// New declares a sandbox on a base image, such as "ubuntu:24.04". Items can be
+// in any order.
+func New(base string, items ...Item) *Sandbox {
+	s := &Sandbox{spec{
+		base: base, name: "sandbox", env: map[string]string{}, sysctls: map[string]string{},
+	}}
+	Items(items).add(&s.spec)
+	return s
+}
+
+// With returns a copy with more items, for example a different harness.
+func (s *Sandbox) With(items ...Item) *Sandbox {
+	c := &Sandbox{s.spec.clone()}
+	Items(items).add(&c.spec)
+	return c
+}
+
+// Name is the sandbox's hostname, which also names it on a host.
+func (s *Sandbox) Name() string { return s.spec.name }
+
+// Check finds mistakes without running anything. The error lists all of them.
+func (s *Sandbox) Check() error {
+	_, err := s.spec.compile("amd64", nil)
+	return err
+}
+
+// Host is a throwaway Linux VM with the simbox helper on it.
+type Host interface {
+	// Connect returns a connection to "simbox connect" on the VM.
+	Connect(context.Context) (io.ReadWriteCloser, error)
+}
+
+type spec struct {
+	name, base  string
+	apt         []string
+	installs    []Install
+	groups      []string
+	users       []User
+	dirs        []Dir
+	files       []File
+	services    []Service
+	timers      []Timer
+	permissions []Permission
+	commands    []Command
+	env         map[string]string
+	sysctls     map[string]string
+	tmpfs       []Tmpfs
+	limits      []Limits
+	networks    []Network
+	harnesses   []Harness
+	lockFile    string
+	errs        []error
+}
+
+func (s spec) clone() spec {
+	s.apt = slices.Clone(s.apt)
+	s.installs = slices.Clone(s.installs)
+	s.groups = slices.Clone(s.groups)
+	s.users = slices.Clone(s.users)
+	s.dirs = slices.Clone(s.dirs)
+	s.files = slices.Clone(s.files)
+	s.services = slices.Clone(s.services)
+	s.timers = slices.Clone(s.timers)
+	s.permissions = slices.Clone(s.permissions)
+	s.commands = slices.Clone(s.commands)
+	s.env = maps.Clone(s.env)
+	s.sysctls = maps.Clone(s.sysctls)
+	s.tmpfs = slices.Clone(s.tmpfs)
+	s.limits = slices.Clone(s.limits)
+	s.networks = slices.Clone(s.networks)
+	s.harnesses = slices.Clone(s.harnesses)
+	s.errs = slices.Clone(s.errs)
+	return s
+}
+
+func (s *spec) addTree(dir string, tree fs.FS, like File) {
+	found := false
+	err := fs.WalkDir(tree, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(tree, name)
+		f := like
+		f.Path, f.Content = path.Join(dir, name), string(data)
+		s.files = append(s.files, f)
+		found = true
+		return err
+	})
+	if err == nil && !found {
+		err = errors.New("the tree has no files")
+	}
+	if err != nil {
+		s.errs = append(s.errs, errors.New("Files "+dir+": "+err.Error()))
+	}
+}
+
+func inside(name, dir string) bool {
+	return name == dir || dir == "/" || strings.HasPrefix(name, dir+"/")
+}

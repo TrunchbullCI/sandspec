@@ -58,7 +58,7 @@ func Init() {
 	if err != nil {
 		fail(err)
 	}
-	if err := s.lockDown(); err != nil {
+	if err := lockDown(s.UID, s.UID, nil, true); err != nil {
 		fail(err)
 	}
 	report("ready")
@@ -408,7 +408,7 @@ func (s *setup) command() (argv0 string, env []string, err error) {
 }
 
 // lockDown gives up every privilege of this process and its children.
-func (s *setup) lockDown() error {
+func lockDown(uid, gid int, groups []int, dieWithParent bool) error {
 	unix.Umask(0o022)
 	if err := syscall.Setrlimit(unix.RLIMIT_CORE, &syscall.Rlimit{}); err != nil {
 		return err
@@ -433,15 +433,17 @@ func (s *setup) lockDown() error {
 		return capabilities(err)
 	}
 	if err := errors.Join(
-		syscall.Setgroups([]int{}),
-		syscall.Setresgid(s.UID, s.UID, s.UID),
-		syscall.Setresuid(s.UID, s.UID, s.UID),
+		syscall.Setgroups(groups),
+		syscall.Setresgid(gid, gid, gid),
+		syscall.Setresuid(uid, uid, uid),
 	); err != nil {
 		return protectionError(backend.User, err)
 	}
 	// Changing the user cleared the signal set when this process started.
-	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0); err != nil {
-		return protectionError(backend.Cleanup, err)
+	if dieWithParent {
+		if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0); err != nil {
+			return protectionError(backend.Cleanup, err)
+		}
 	}
 	return installFilter()
 }
