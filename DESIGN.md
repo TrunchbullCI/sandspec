@@ -1,9 +1,9 @@
 # Design
 
 A Go library that declares a Linux sandbox and runs agents in it. You say what
-the sandbox contains: packages, users, files, systemd services, firewall rules,
-coding agents. The library builds it, boots it on a throwaway host, checks that
-it matches, and keeps everything it must not reach outside.
+the sandbox contains: packages, users, files, systemd services, network rules,
+coding agents. The library sets it up as root on a throwaway VM and checks that
+it matches. Agents then work in it as ordinary users who cannot become root.
 
 Status: v0. The module path (`example.com/simulation-go`) is a placeholder.
 
@@ -11,37 +11,32 @@ Status: v0. The module path (`example.com/simulation-go`) is a placeholder.
 
 ```go
 var Shop = sandbox.New("ubuntu:24.04",
-	sandbox.Apt("nginx", "python3-venv", "curl"),
+	sandbox.Apt("nginx-light", "python3-venv", "curl"),
 	sandbox.Group("deployers"),
-	sandbox.User{Name: "shop", System: true, Home: "/srv/shop"},
-	sandbox.User{
-		Name: "ops", Groups: []string{"deployers"},
-		Sudo: []string{"/usr/bin/systemctl", "/usr/sbin/iptables"}, // or sandbox.SudoAll
-	},
+	sandbox.User{Name: "shop", System: true, Home: "/srv/shop", Groups: []string{"deployers"}},
+	sandbox.User{Name: "ops", Groups: []string{"deployers", "systemd-journal"}, Agent: true},
 
 	sandbox.Pip("fastapi==0.115.0", "uvicorn").Into("/srv/shop/venv").As("shop"),
 	sandbox.Dir{Path: "/srv/shop/data", Owner: "shop", Group: "deployers", Mode: 0o2770},
-	sandbox.File{Path: "/etc/shop.env", Content: "PORT=8000\n", Group: "shop", Mode: 0o640},
-	sandbox.File{Path: "/srv/shop/app.py", Content: app, Owner: "shop"},
+	sandbox.File{Path: "/etc/shop/env", Content: "PORT=8000\n", Group: "shop", Mode: 0o640},
+	sandbox.File{Path: "/srv/shop/app.py", Content: app, Owner: "shop", Group: "deployers", Mode: 0o664},
 
 	sandbox.Service{
 		Name: "shop", User: "shop", Dir: "/srv/shop",
 		Exec:    "/srv/shop/venv/bin/uvicorn app:app --port 8000",
-		EnvFile: "/etc/shop.env", After: []string{"network.target"},
+		EnvFile: "/etc/shop/env", After: []string{"network.target"},
 		Restart: "on-failure", Limits: sandbox.Limits{Memory: 256 << 20},
 	},
-	sandbox.Service{Name: "tidy", Exec: "/usr/bin/find /srv/shop/data -mtime +1 -delete", Type: "oneshot", Disabled: true},
+	sandbox.Service{Name: "tidy", User: "shop", Exec: "/usr/bin/find /srv/shop/data -mtime +1 -delete", Type: "oneshot", Disabled: true},
 	sandbox.Timer{Name: "tidy", Calendar: "hourly"},
+	sandbox.Permission{User: "ops", Service: "shop", Actions: []string{"restart"}},
 
-	sandbox.Firewall{ // inside the sandbox; part of the scenario
-		Inbound: sandbox.Deny, Outbound: sandbox.Allow,
-		Rules: []sandbox.Rule{
-			sandbox.AllowIn("tcp", 80, 443),
-			{Direction: sandbox.Out, Action: sandbox.Deny, User: "shop", Protocol: "tcp", Ports: []int{25}},
+	sandbox.Network{
+		Open: []int{80}, // ports of the sandbox that you can reach from outside
+		Allow: []sandbox.Destination{
+			sandbox.Domain("pypi.org", 443),
+			sandbox.Address("203.0.113.7/32", 5432),
 		},
-	},
-	sandbox.Network{ // outside the sandbox; root inside cannot change it
-		Allow:   []sandbox.Destination{sandbox.Domain("pypi.org", 443), sandbox.Address("203.0.113.7/32", 5432)},
 		Latency: 40 * time.Millisecond, Loss: 0.01, Bandwidth: 10_000_000,
 	},
 
@@ -68,14 +63,31 @@ func Postgres(db string) sandbox.Item {
 
 The words come from tools people know: `Exec`, `After`, `Restart` and `Calendar` from
 systemd units; `Groups`, `Shell`, `System` and `Home` from Ansible and useradd;
-`Sudo` and packages from cloud-init; one checked declaration from NixOS.
+packages and `Sudo` from cloud-init; one checked declaration from NixOS.
+
+### Root
+
+Root belongs to setup: the library, acting for whoever wrote the declaration. An
+agent never has it and cannot get it.
+
+- An agent's user cannot be root, have `Sudo`, or be in a group that amounts to
+  root, such as sudo, docker, disk or shadow. The declaration is refused.
+- An agent's processes have no capabilities and no_new_privs, so setuid programs
+  such as sudo and su do not work for them, and a system call filter.
+- After the build, every root service's program, settings and directories, and
+  everything that came with the system, are checked for anything an agent could
+  write. One finding stops the run.
+- `Permission` grants one action on one service through a polkit rule. Every other
+  polkit request from an agent is refused.
+- Services with a `User` cannot gain privileges either, so changing their code
+  leads no further than that user.
 
 ### Order
 
 Items can be written in any order. They are applied in this one: system
 packages, groups, users, directories, language packages, harnesses, files, setup
-commands, services and timers, firewall. Network and limits belong to the host
-and are never applied inside.
+commands, services, timers and permissions. Network and limits are applied from
+outside the sandbox when it starts.
 
 ### Package managers
 
@@ -96,17 +108,17 @@ There is one function per manager and nothing is guessed.
 1. **Check.** The whole declaration is checked before anything is touched: a
    service whose user is not declared, a file whose group does not exist, two
    items with one name.
-2. **Build.** Items become a plan, a list of files and commands. The plan runs
-   in a sandbox on a copy of the base image. Its result is cached by a hash of
-   the base digest, the plan and the lock. System packages are cached
-   separately, so editing a file does not reinstall them.
-3. **Boot.** systemd starts as PID 1 on a clean copy. Nothing is reinstalled.
-4. **Verify.** Users, groups, files, packages, units, sysctls and firewall rules
-   are compared with the declaration. Any difference is an error that lists all
-   of them.
+2. **Build.** The declaration becomes a plan: steps in three stages, for system
+   packages, for accounts with their language packages and harnesses, and for
+   files, commands and services. Each stage is one filesystem layer, cached by a
+   hash of everything before it, so editing a file reinstalls nothing.
+3. **Boot.** systemd starts on a clean copy of the layers. This takes about a
+   second, and so does going back to the start between attempts.
+4. **Verify.** Users, groups, files, packages, services and sysctls are compared
+   with the declaration. Any difference is an error that lists all of them.
 
 A declaration is only ever applied to a sandbox. No code path applies one to the
-machine the library runs on.
+machine the library runs on, and an SSH host must be marked `Throwaway`.
 
 ## Harnesses
 
@@ -127,30 +139,29 @@ sandbox.Harness{
 ```
 
 The harness talks to an address on the sandbox's gateway. A proxy there, outside
-the sandbox, adds the key and forwards to the provider. Inside there is only a
-placeholder. Output and transcript are captured outside as they are written.
+the sandbox, adds the key and forwards the few paths the harness needs to the
+provider. Inside there is only a placeholder. Output and transcript are captured
+outside as they are written.
 
-## Two layers of network control
+## Network
 
-| | `Firewall` | `Network` |
-| --- | --- | --- |
-| Where | iptables inside the sandbox | A user-space network outside it |
-| Who can change it | root inside | Only your program |
-| What it is for | Part of the scenario | Keeping the agent in |
+There is one `Network` declaration. The sandbox's only interface leads to a
+network stack inside the helper, in user space. No packet is routed by the host's
+kernel, so nothing depends on which netfilter modules the kernel has. The stack
+sees every attempt and decides:
 
-The sandbox's only interface leads to a network stack inside the helper. No
-packet is routed by the host's kernel, so there is no host firewall rule to
-get wrong. The stack sees every connection attempt and decides:
-
-- Everything is refused unless `Network.Allow` has it.
+- Everything is refused unless `Allow` has it.
 - The only DNS server is the helper's. Allowed names get a stand-in address;
-  other names get no answer. Queries never leave the host, so they carry
-  nothing out. Other DNS servers are ordinary refused destinations.
+  other names get no answer. Queries never leave the host, so they carry nothing
+  out. Other DNS servers are ordinary refused destinations.
 - An allowed name is resolved by the helper when a connection is made, and must
   lead to a public address.
 - Every attempt is logged with its time, protocol, destination and verdict,
   IPv6 and non-TCP included.
-- `Allow`, `Cut`, latency, loss and bandwidth can be changed during a run.
+- The rules can be replaced or everything cut during a run.
+
+The rules apply to the whole sandbox, not to single users. A `Run` step can still
+add iptables rules inside, for example between services.
 
 ## Where it runs
 
@@ -158,18 +169,25 @@ get wrong. The stack sees every connection attempt and decides:
 flowchart LR
   you["Your program or CLI"] -- "ssh, stdio" --> helper
   subgraph vm["Throwaway VM with an expiry"]
-    helper["simbox helper: limits, outer network, key proxy, logs"]
-    subgraph box["Sandbox: user, PID, mount, network, cgroup namespaces"]
-      systemd["systemd, PID 1"] --> services
-      shell["agent's shell or harness"]
+    helper["simbox helper: network, key proxy, limits, logs"]
+    subgraph box["Sandbox: the declared root filesystem"]
+      systemd["systemd"] --> services
+      agent["agent, ordinary user"]
     end
     helper --> box
   end
 ```
 
 The host is a throwaway VM: a Fly Machine by default, any SSH host with root, or
-Lima on a Mac. The helper runs there as root. Root inside the sandbox is an
-unprivileged user on the host.
+Lima on a Mac. It holds one sandbox at a time, and the VM is what separates the
+sandbox from everything else.
+
+The sandbox is a clean root filesystem on that VM rather than the VM's own root,
+for three reasons. Fly runs its own program as PID 1, so systemd needs its own
+PID namespace there anyway. Going back to the start takes a second instead of a
+reinstall. And the helper, keys, answers and grader are not in the agent's
+filesystem at all, so no file mode has to protect them. There is no user
+namespace and no second layer of virtualization: setup is real root.
 
 ```go
 func main() { cli.Main(Shop) }
@@ -250,35 +268,28 @@ With `WallClock` thinking costs time. With `Stepped` the whole sandbox is frozen
 an agent thinks. Kernel clocks keep counting while it is frozen, so a timer may
 fire early after a long thought.
 
-The grader looks from outside: it reads files through the host, asks the host
-which processes a service has, and connects over the outer network. It does not
-rely on programs in the sandbox, which an agent with root may have replaced.
+The grader runs in your program, after the agent is stopped. It looks at files,
+services and ports as root, through the same connection.
 
 ## Isolation
 
-Two kinds of isolation share one helper.
+An agent in the sandbox is an ordinary user without a way up, as described under
+Root, in a cgroup of its own that is killed when it is done. The helper reads
+its state back from the kernel before the first instruction. A missing
+protection stops the run with its name and the reason.
 
-- **A sandbox** has root inside. It gets its own user, mount, PID, network, IPC,
-  UTS and cgroup namespaces; root inside maps to an unprivileged user outside;
-  system calls that reach the whole kernel are filtered; and limits sit in a
-  cgroup above the one systemd manages.
-- **A process**, such as a participant's own program, has no root at all: one
-  unprivileged user, no capabilities, no_new_privs, a stricter filter, and a
-  read-only filesystem.
+A program that takes part in a simulation without a sandbox gets one of its own:
+one unprivileged user, a read-only filesystem and no network.
 
-A missing protection stops the run with its name and the reason. Results list
-what the helper read back from the kernel. Landlock and KVM are not needed.
-
-Both share the host's kernel. That is enough to protect an evaluation from its
-own agent on a throwaway VM. It is not enough to put strangers' code next to
-anything you care about.
+Landlock and KVM are not needed. Everything shares the VM's kernel. That protects
+an evaluation from its own agent. For hostile strangers' code, use a VM per run
+and nothing else on it.
 
 ## Seams
 
-- `backend.Backend` opens a session that builds and boots a plan. A backend that
-  applies a plan to a whole throwaway VM would be another implementation, and
-  must be asked for explicitly.
-- `remote.Provider` creates, lists and destroys hosts.
+- `sandbox.Host` is anything that can carry a connection to the helper.
+- Several sandboxes on one VM would add a user namespace to each.
+- `host.Provider` creates, lists and destroys VMs.
 - `harness.Agent` says how to install and start a coding agent.
 - Several sandboxes on one private network: each sandbox already ends in a
   user-space network, which could be shared.
