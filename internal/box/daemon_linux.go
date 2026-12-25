@@ -602,8 +602,12 @@ func Connect() error {
 		if err := stopDaemon(); err != nil {
 			return err
 		}
-		err = errors.New("replaced")
-		running = wire.Info{}
+		running, err = wire.Info{}, errors.New("replaced")
+	}
+	// One that is stopping holds the lock until it has cleaned up.
+	for deadline := time.Now().Add(20 * time.Second); err != nil && daemonAlive() && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		running, err = daemonInfo()
 	}
 	if err != nil || running.Version != version {
 		if err := startDaemon(); err != nil {

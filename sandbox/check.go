@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -451,6 +452,9 @@ func (c *checker) checkHarnesses() {
 		}
 		if h.Key.IsZero() {
 			c.fail("%s needs a Key, such as harness.KeyFromEnv(\"ANTHROPIC_API_KEY\")", what)
+		}
+		if u, err := url.Parse(h.Upstream); err != nil || h.Upstream != "" && (u.Host == "" || u.Scheme != "https" && u.Scheme != "http") {
+			c.fail("%s: Upstream %q is not a web address", what, h.Upstream)
 		}
 		if h.MaxRequests < 0 || h.MaxTurns < 0 || h.Timeout < 0 {
 			c.fail("%s: limits must not be negative", what)

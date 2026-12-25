@@ -4,10 +4,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	"example.com/simulation-go/internal/box"
 )
+
+// The main goroutine keeps the main thread to itself. Other goroutines move
+// their thread into a sandbox's namespaces and throw it away, and the main
+// thread cannot be thrown away: it is what /proc/self describes.
+func init() { runtime.LockOSThread() }
 
 // platform runs the subcommands that only the library and the helper itself
 // use.

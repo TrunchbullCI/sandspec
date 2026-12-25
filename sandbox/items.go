@@ -275,7 +275,10 @@ type Harness struct {
 	// the provider. The default is 200.
 	MaxRequests int
 	Timeout     time.Duration // 30 minutes by default
-	Key         harness.Key
+	// Upstream replaces the provider's address, for example with a gateway
+	// that speaks the same protocol. It gets the key.
+	Upstream string
+	Key      harness.Key
 }
 
 func (h Harness) add(s *spec) { s.harnesses = append(s.harnesses, h) }

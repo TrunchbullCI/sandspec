@@ -232,7 +232,7 @@ func TestAgentCannotBecomeRoot(t *testing.T) {
 
 func TestAgentCannotFindKeysOrTheHelper(t *testing.T) {
 	l := up(t, shop())
-	out, _ := as(t, l, "find / -xdev \\( -name '*simbox*' -o -name 'answers*' \\) 2>/dev/null; cat /proc/*/environ /proc/*/cmdline 2>/dev/null | tr '\\0' '\\n' | grep -i -E 'key|answer|daemon.sock'; ls /run/simbox /var/lib/simbox 2>&1 | grep -v 'No such'")
+	out, _ := as(t, l, "find / -xdev \\( -name '*simbox*' -o -name 'answers*' \\) 2>/dev/null; cat /proc/*/environ /proc/*/cmdline 2>/dev/null | tr '\\0' '\\n' | grep -i -E '[k]ey|[a]nswer|[d]aemon.sock'; ls /run/simbox /var/lib/simbox 2>&1 | grep -v 'No such'")
 	for line := range strings.Lines(out) {
 		// Settings that the library writes for the sandbox itself.
 		if !strings.Contains(line, "/etc/") && !strings.Contains(line, "grep") && !strings.Contains(line, "find /") {
@@ -445,6 +445,19 @@ func TestNetworkQuality(t *testing.T) {
 	}
 	if page, err := l.Get(t.Context(), 8000, "/blob"); err != nil || len(page.Body) != 500000 {
 		t.Errorf("with 5%% loss: %d bytes, %v", len(page.Body), err)
+	}
+}
+
+func TestManyStartsInARow(t *testing.T) {
+	v := vm(t)
+	for i := range 12 {
+		l, err := shop().Up(t.Context(), v, sandbox.Options{})
+		if err != nil {
+			t.Fatalf("start %d: %v", i+1, err)
+		}
+		if err := l.Down(t.Context()); err != nil {
+			t.Fatalf("stop %d: %v", i+1, err)
+		}
 	}
 }
 

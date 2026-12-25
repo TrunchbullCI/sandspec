@@ -1,0 +1,248 @@
+package e2e
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"example.com/simulation-go/harness"
+	"example.com/simulation-go/sandbox"
+)
+
+// These run the real programs against an API that follows a script. Nothing
+// is sent to a provider and nothing costs money.
+const (
+	claudeVersion = "2.1.358"
+	codexVersion  = "0.180.0"
+	fakeKey       = "sk-test-the-real-key"
+)
+
+// stub is a model provider that records requests. It runs in the sandbox's VM
+// as a service of the test, or here when the VM can reach this machine.
+type stub struct {
+	mu       sync.Mutex
+	requests []stubRequest
+	url      string
+}
+
+type stubRequest struct {
+	path string
+	key  string
+	body string
+}
+
+func (s *stub) all() []stubRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]stubRequest(nil), s.requests...)
+}
+
+func newStub(t *testing.T, answer func(w http.ResponseWriter, n int, body string)) *stub {
+	t.Helper()
+	address := os.Getenv("SIMBOX_TEST_STUB") // address of this machine as seen from the VM
+	if address == "" {
+		if !strings.HasPrefix(os.Getenv("SIMBOX_TEST_HOST"), "lima") {
+			t.Skip("set SIMBOX_TEST_STUB to an address of this machine that the host can reach")
+		}
+		address = "192.168.5.2" // Lima's name for the Mac
+	}
+	s := &stub{}
+	l, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.requests = append(s.requests, stubRequest{r.URL.Path, r.Header.Get("X-Api-Key") + r.Header.Get("Authorization"), string(body)})
+		n++
+		turn := n
+		s.mu.Unlock()
+		answer(w, turn, string(body))
+	})}
+	go server.Serve(l)
+	t.Cleanup(func() { server.Close() })
+	s.url = fmt.Sprintf("http://%s:%d", address, l.Addr().(*net.TCPAddr).Port)
+	return s
+}
+
+func event(w http.ResponseWriter, kind string, v map[string]any) {
+	v["type"] = kind
+	data, _ := json.Marshal(v)
+	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data)
+	w.(http.Flusher).Flush()
+}
+
+type object = map[string]any
+
+// anthropic streams one message: a shell command on the first turn, then text.
+func anthropic(w http.ResponseWriter, body, command string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	event(w, "message_start", object{"message": object{
+		"id": "msg_1", "type": "message", "role": "assistant", "model": "stub", "content": []any{},
+		"stop_reason": nil, "stop_sequence": nil, "usage": object{"input_tokens": 100, "output_tokens": 1},
+	}})
+	stop := "end_turn"
+	if strings.Contains(body, `"tool_result"`) {
+		event(w, "content_block_start", object{"index": 0, "content_block": object{"type": "text", "text": ""}})
+		event(w, "content_block_delta", object{"index": 0, "delta": object{"type": "text_delta", "text": "All done."}})
+	} else {
+		stop = "tool_use"
+		input, _ := json.Marshal(object{"command": command, "description": "work"})
+		event(w, "content_block_start", object{"index": 0, "content_block": object{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": object{}}})
+		event(w, "content_block_delta", object{"index": 0, "delta": object{"type": "input_json_delta", "partial_json": string(input)}})
+	}
+	event(w, "content_block_stop", object{"index": 0})
+	event(w, "message_delta", object{"delta": object{"stop_reason": stop, "stop_sequence": nil}, "usage": object{"output_tokens": 20}})
+	event(w, "message_stop", object{})
+}
+
+const work = "id -u > result.txt; echo $ANTHROPIC_API_KEY$SIMBOX_KEY >> result.txt; ls ~/.claude/skills ~/.agents/skills 2>/dev/null | grep greet >> result.txt; sudo -n id >> result.txt 2>&1; echo written"
+
+var skills = fstest.MapFS{"greet/SKILL.md": {Data: []byte("---\nname: greet\ndescription: How to greet people here.\n---\nSay ahoy.\n")}}
+
+func desk(items ...sandbox.Item) *sandbox.Sandbox {
+	return sandbox.New("ubuntu:24.04",
+		sandbox.Name("desk"), sandbox.Apt("git", "sudo"),
+		sandbox.User{Name: "dev", Agent: true},
+		sandbox.Dir{Path: "/work", Owner: "dev"},
+		sandbox.Items(items),
+	)
+}
+
+func checkRun(t *testing.T, l *sandbox.Live, s *stub, r sandbox.HarnessResult, path string) {
+	t.Helper()
+	if !r.Done || r.Text != "All done." || r.Exit.Code != 0 {
+		t.Errorf("done %v, %q, %q, %s\n%s\n%s", r.Done, r.Text, r.Error, r.Exit, r.Output, r.Stderr)
+	}
+	got, err := l.ReadFile(t.Context(), "/work/result.txt")
+	lines := strings.Split(string(got), "\n")
+	if err != nil || len(lines) < 4 || lines[0] == "0" || lines[1] != harness.Placeholder || lines[2] != "greet" || strings.Contains(string(got), "uid=0") {
+		t.Errorf("the agent wrote %q, %v", got, err)
+	}
+	context, goal := false, false
+	for _, q := range s.all() {
+		if q.path != path {
+			t.Errorf("a request went to %s", q.path)
+		}
+		if !strings.HasSuffix(q.key, fakeKey) {
+			t.Errorf("the provider got the key %q", q.key)
+		}
+		context = context || strings.Contains(q.body, "You look after the quarterly report.")
+		goal = goal || strings.Contains(q.body, "Write the result file.")
+	}
+	if !context || !goal || r.Requests != len(s.all()) {
+		t.Errorf("context sent %v, goal sent %v, %d requests counted of %d", context, goal, r.Requests, len(s.all()))
+	}
+	// The key must be nowhere in the sandbox.
+	if out, err := l.Shell(t.Context(), "grep -rl "+fakeKey+" /etc /home /opt /srv /tmp /var /work /run 2>/dev/null; cat /proc/[0-9]*/environ | tr '\\0' '\\n' | grep -c "+fakeKey+"; true"); err != nil || strings.TrimSpace(out) != "0" {
+		t.Errorf("the key is in the sandbox: %q %v", out, err)
+	}
+	log := 0
+	_ = l.Transcript(t.Context(), false, func(e sandbox.RunEvent) { log += len(e.Out) })
+	if log < len(r.Output) {
+		t.Errorf("the transcript has %d bytes, the output %d", log, len(r.Output))
+	}
+	seen, err := l.Connections(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range seen {
+		if c.Protocol != "model" {
+			t.Logf("it also tried: %s", c)
+		}
+	}
+}
+
+func TestClaudeCode(t *testing.T) {
+	s := newStub(t, func(w http.ResponseWriter, _ int, body string) { anthropic(w, body, work) })
+	l := up(t, desk(sandbox.Harness{
+		Agent: harness.ClaudeCode{Version: claudeVersion}, User: "dev", Dir: "/work", Upstream: s.url,
+		Context: "You look after the quarterly report.", Goal: "Write the result file.", Model: "claude-stub",
+		Skills: skills, Tools: []string{"Bash", "Read", "Skill"}, MaxTurns: 5, Timeout: 2 * time.Minute, Key: harness.KeyValue(fakeKey),
+	}))
+	r, err := l.RunHarness(t.Context(), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRun(t, l, s, r, "/v1/messages")
+}
+
+func TestCodex(t *testing.T) {
+	s := newStub(t, func(w http.ResponseWriter, _ int, body string) { openai(w, body, work) })
+	l := up(t, desk(sandbox.Harness{
+		Agent: harness.Codex{Version: codexVersion}, User: "dev", Dir: "/work", Upstream: s.url,
+		Context: "You look after the quarterly report.", Goal: "Write the result file.", Model: "gpt-stub",
+		Skills: skills, Timeout: 2 * time.Minute, Key: harness.KeyValue(fakeKey),
+	}))
+	r, err := l.RunHarness(t.Context(), "codex", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRun(t, l, s, r, "/v1/responses")
+}
+
+// openai streams one response: a shell command on the first turn, then text.
+func openai(w http.ResponseWriter, body, command string) {
+	if !strings.Contains(body, `"input"`) {
+		http.NotFound(w, nil)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	event(w, "response.created", object{"response": object{"id": "resp_1"}})
+	item := object{"type": "message", "role": "assistant", "id": "msg_1", "content": []any{object{"type": "output_text", "text": "All done."}}}
+	if !strings.Contains(body, "function_call_output") {
+		name, arguments := "shell_command", object{"command": command}
+		if strings.Contains(body, `"name":"exec_command"`) {
+			name, arguments = "exec_command", object{"cmd": command}
+		}
+		data, _ := json.Marshal(arguments)
+		item = object{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": name, "arguments": string(data)}
+	}
+	event(w, "response.output_item.done", object{"output_index": 0, "item": item})
+	event(w, "response.completed", object{"response": object{"id": "resp_1", "usage": object{
+		"input_tokens": 100, "input_tokens_details": object{"cached_tokens": 0}, "output_tokens": 20,
+		"output_tokens_details": object{"reasoning_tokens": 0}, "total_tokens": 120,
+	}}})
+}
+
+func TestProxyRefusesWhatAHarnessDoesNotNeed(t *testing.T) {
+	s := newStub(t, func(w http.ResponseWriter, _ int, _ string) { fmt.Fprint(w, "ok") })
+	l := up(t, desk(sandbox.Apt("curl"), sandbox.Harness{
+		Agent: harness.Codex{Version: codexVersion}, User: "dev", Dir: "/work", Upstream: s.url,
+		Goal: "x", MaxRequests: 2, Key: harness.KeyValue(fakeKey),
+	}))
+	run := func(args string) string {
+		r, err := l.Run(t.Context(), sandbox.Cmd{User: "dev", Shell: "curl -s -m 5 " + args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(r.Stdout))
+	}
+	const base = "http://10.77.0.1:8100"
+	for _, c := range [][2]string{
+		{base + "/v1/files", "this path is not forwarded"},
+		{"--path-as-is " + base + "/v1/responses/../files", "this path is not forwarded"},
+		{"-H 'Authorization: Bearer mine' " + base + "/v1/responses", "ok"},
+		{base + "/v1/models", "ok"},
+		{base + "/v1/models", "the request limit of this run is used up"},
+	} {
+		if got := run(c[0]); got != c[1] {
+			t.Errorf("%s gave %q, want %q", c[0], got, c[1])
+		}
+	}
+	for _, q := range s.all() {
+		if q.key != "Bearer "+fakeKey {
+			t.Errorf("the provider got %q", q.key)
+		}
+	}
+}

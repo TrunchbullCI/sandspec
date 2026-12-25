@@ -567,7 +567,7 @@ func (s *spec) harnessFiles(p *wire.Plan, i int, h Harness, add func(...wire.Ste
 	}
 	to := h.Agent.Provider()
 	p.Proxies = append(p.Proxies, wire.Proxy{
-		Port: proxyPort + i, Upstream: to.Upstream, Paths: to.Paths, Header: to.Header, Prefix: to.Prefix, Requests: requests,
+		Port: proxyPort + i, Upstream: cmpOr(h.Upstream, to.Upstream), Paths: to.Paths, Header: to.Header, Prefix: to.Prefix, Requests: requests,
 	})
 	return nil
 }
