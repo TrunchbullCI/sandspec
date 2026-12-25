@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"example.com/simulation-go/backend"
 	"example.com/simulation-go/internal/wire"
-	"example.com/simulation-go/sandbox"
 )
 
 // Check is one line of a doctor report.
@@ -90,7 +90,7 @@ func Doctor() []Check {
 }
 
 // selfTest runs Probe in a sandbox that contains nothing but this binary.
-func selfTest() ([]sandbox.Protection, error) {
+func selfTest() ([]backend.Protection, error) {
 	root, err := os.MkdirTemp("", "simbox-doctor-")
 	if err != nil {
 		return nil, err
@@ -103,10 +103,10 @@ func selfTest() ([]sandbox.Protection, error) {
 	if err != nil {
 		return nil, err
 	}
-	spec, err := json.Marshal(sandbox.Spec{
+	spec, err := json.Marshal(backend.Spec{
 		Name: "doctor", RootFS: root, Command: []string{"/probe", "probe"},
-		Files: []sandbox.File{{Path: "/probe", Data: self, Executable: true}},
-		Write: []string{"/work"}, Limits: sandbox.Limits{Memory: 128 << 20, CPUs: 1, Processes: 32, Disk: 1 << 20},
+		Files: []backend.File{{Path: "/probe", Data: self, Executable: true}},
+		Write: []string{"/work"}, Limits: backend.Limits{Memory: 128 << 20, CPUs: 1, Processes: 32, Disk: 1 << 20},
 	})
 	if err != nil {
 		return nil, err
@@ -131,7 +131,7 @@ func selfTest() ([]sandbox.Protection, error) {
 	return enforced, errors.Join(err, cmd.Wait())
 }
 
-func followProbe(in io.Writer, out io.Reader, spec []byte) (enforced []sandbox.Protection, err error) {
+func followProbe(in io.Writer, out io.Reader, spec []byte) (enforced []backend.Protection, err error) {
 	if err := json.NewEncoder(in).Encode(wire.Request{ID: 1, Op: wire.Start, Spec: spec}); err != nil {
 		return nil, err
 	}
@@ -145,7 +145,7 @@ func followProbe(in io.Writer, out io.Reader, spec []byte) (enforced []sandbox.P
 		switch e.Type {
 		case wire.Failed:
 			if e.Protection != "" {
-				return nil, &sandbox.UnavailableError{Protection: e.Protection, Reason: e.Error}
+				return nil, &backend.UnavailableError{Protection: e.Protection, Reason: e.Error}
 			}
 			return nil, errors.New(e.Error)
 		case wire.Started:

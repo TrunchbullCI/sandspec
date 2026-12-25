@@ -15,7 +15,7 @@ import (
 	"github.com/containerd/cgroups/v3/cgroup2"
 	"golang.org/x/sys/unix"
 
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 const cgroupRoot = "/simbox"
@@ -205,7 +205,7 @@ type cgroup struct {
 }
 
 // create returns the cgroup even after an error, so the caller can remove it.
-func (g *group) create(id int, l sandbox.Limits) (*cgroup, error) {
+func (g *group) create(id int, l backend.Limits) (*cgroup, error) {
 	c := &cgroup{g.fs, fmt.Sprintf("%s/%d", g.path, id)}
 	together := true
 	r := &cgroup2.Resources{
@@ -220,7 +220,7 @@ func (g *group) create(id int, l sandbox.Limits) (*cgroup, error) {
 		r.CPU = &cgroup2.CPU{Max: cgroup2.NewCPUMax(&quota, &period)}
 	}
 	if _, err := cgroup2.NewManager(g.fs.v2, c.path, r); err != nil {
-		return c, protectionError(sandbox.Memory, fmt.Errorf("create cgroup: %w", err))
+		return c, protectionError(backend.Memory, fmt.Errorf("create cgroup: %w", err))
 	}
 	if g.fs.cpuV1 == "" {
 		return c, nil
@@ -231,7 +231,7 @@ func (g *group) create(id int, l sandbox.Limits) (*cgroup, error) {
 		os.WriteFile(filepath.Join(dir, "cpu.cfs_period_us"), []byte(strconv.Itoa(cpuPeriod)), 0),
 		os.WriteFile(filepath.Join(dir, "cpu.cfs_quota_us"), []byte(strconv.FormatInt(quota, 10)), 0),
 	); err != nil {
-		return c, protectionError(sandbox.CPU, err)
+		return c, protectionError(backend.CPU, err)
 	}
 	return c, nil
 }

@@ -9,7 +9,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 func platform(string) bool { return false }
@@ -20,7 +20,7 @@ func doctor(asJSON bool) int {
 	if asJSON {
 		args = append(args, "-json")
 	}
-	argv, err := sandbox.Helper{}.Command(args...)
+	argv, err := backend.Helper{}.Command(args...)
 	if err != nil {
 		fmt.Println("FAIL ", err)
 		return 1

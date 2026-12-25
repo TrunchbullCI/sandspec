@@ -1,7 +1,7 @@
-// Package sandbox starts isolated processes. The simulation engine uses it
+// Package backend starts isolated processes. The simulation engine uses it
 // through three small interfaces, so another isolation technology can replace
 // the default Linux one.
-package sandbox
+package backend
 
 import (
 	"context"

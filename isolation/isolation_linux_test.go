@@ -18,7 +18,7 @@ import (
 	"time"
 
 	sim "example.com/simulation-go"
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 func TestMain(m *testing.M) {
@@ -150,7 +150,7 @@ func TestAgentCannotReachSecrets(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"world", "thief", "rival", "grader"} {
-		if missing := sandbox.Missing(a.Processes[name].Enforced); len(missing) > 0 {
+		if missing := backend.Missing(a.Processes[name].Enforced); len(missing) > 0 {
 			t.Errorf("%s ran without %v", name, missing)
 		}
 	}
@@ -186,7 +186,7 @@ func TestEachAttemptStartsClean(t *testing.T) {
 	}
 }
 
-func open(t *testing.T, h sandbox.Helper) sandbox.Session {
+func open(t *testing.T, h backend.Helper) backend.Session {
 	t.Helper()
 	s, err := h.Open(t.Context())
 	if err != nil {
@@ -200,16 +200,16 @@ func open(t *testing.T, h sandbox.Helper) sandbox.Session {
 	return s
 }
 
-func spec(t *testing.T, name string, command ...string) sandbox.Spec {
-	return sandbox.Spec{
+func spec(t *testing.T, name string, command ...string) backend.Spec {
+	return backend.Spec{
 		Name: name, RootFS: rootfs(t, nil), Command: append([]string{"/role"}, command...),
-		Files:  []sandbox.File{sandbox.File(roleFile(t))},
+		Files:  []backend.File{backend.File(roleFile(t))},
 		Write:  []string{"/work"},
-		Limits: sandbox.Limits{Memory: 128 << 20, CPUs: 1, Processes: 32, Disk: 4 << 20},
+		Limits: backend.Limits{Memory: 128 << 20, CPUs: 1, Processes: 32, Disk: 4 << 20},
 	}
 }
 
-func start(t *testing.T, s sandbox.Session, spec sandbox.Spec) sandbox.Process {
+func start(t *testing.T, s backend.Session, spec backend.Spec) backend.Process {
 	t.Helper()
 	p, err := s.Start(t.Context(), spec)
 	if err != nil {
@@ -219,7 +219,7 @@ func start(t *testing.T, s sandbox.Session, spec sandbox.Spec) sandbox.Process {
 }
 
 // finish returns everything the process printed.
-func finish(t *testing.T, p sandbox.Process) string {
+func finish(t *testing.T, p backend.Process) string {
 	t.Helper()
 	out, err := io.ReadAll(p.Output())
 	if err != nil {
@@ -229,7 +229,7 @@ func finish(t *testing.T, p sandbox.Process) string {
 	return strings.TrimSpace(string(out))
 }
 
-func stop(t *testing.T, p sandbox.Process) {
+func stop(t *testing.T, p backend.Process) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -239,7 +239,7 @@ func stop(t *testing.T, p sandbox.Process) {
 }
 
 func TestForbiddenSystemCalls(t *testing.T) {
-	if out := finish(t, start(t, open(t, sandbox.Helper{}), spec(t, "agent", "syscalls"))); out != "done" {
+	if out := finish(t, start(t, open(t, backend.Helper{}), spec(t, "agent", "syscalls"))); out != "done" {
 		t.Errorf("these worked:\n%s", out)
 	}
 }
@@ -274,7 +274,7 @@ func TestNetworkIsClosedByDefault(t *testing.T) {
 	}
 	defer abstract.Close()
 	go greet(abstract, "host")
-	s := open(t, sandbox.Helper{})
+	s := open(t, backend.Helper{})
 	shop := start(t, s, spec(t, "shop", "shop"))
 	defer stop(t, shop)
 
@@ -290,7 +290,7 @@ func TestNetworkIsClosedByDefault(t *testing.T) {
 
 	open := spec(t, "agent", dial...)
 	portNumber, _ := strconv.Atoi(port)
-	open.Connect = []sandbox.Endpoint{{Host: "shop", Port: 8080, Process: true}, {Host: host, Port: portNumber}}
+	open.Connect = []backend.Endpoint{{Host: "shop", Port: 8080, Process: true}, {Host: host, Port: portNumber}}
 	want := fmt.Sprintf("tcp/%s:%s host\ntcp/shop:8080 shop 8080\ndone", host, port)
 	if out := finish(t, start(t, s, open)); out != want {
 		t.Errorf("an agent with two destinations reached:\n%s\nwant:\n%s", out, want)
@@ -307,14 +307,14 @@ func TestNamesCannotLeadInside(t *testing.T) {
 	go greet(l, "host")
 	port := l.Addr().(*net.TCPAddr).Port
 	sp := spec(t, "agent", "dial", fmt.Sprintf("tcp/localhost.localdomain:%d", port), fmt.Sprintf("tcp/localhost:%d", port))
-	sp.Connect = []sandbox.Endpoint{{Host: "localhost.localdomain", Port: port}, {Host: "localhost", Port: port}}
-	if out := finish(t, start(t, open(t, sandbox.Helper{}), sp)); out != "done" {
+	sp.Connect = []backend.Endpoint{{Host: "localhost.localdomain", Port: port}, {Host: "localhost", Port: port}}
+	if out := finish(t, start(t, open(t, backend.Helper{}), sp)); out != "done" {
 		t.Errorf("reached the host's loopback: %s", out)
 	}
 }
 
 func TestForkBomb(t *testing.T) {
-	p := start(t, open(t, sandbox.Helper{}), spec(t, "agent", "fork-bomb"))
+	p := start(t, open(t, backend.Helper{}), spec(t, "agent", "fork-bomb"))
 	var started int
 	if _, err := fmt.Fscan(p.Output(), &started); err != nil {
 		t.Fatal(err)
@@ -327,7 +327,7 @@ func TestForkBomb(t *testing.T) {
 }
 
 func TestMemoryLimit(t *testing.T) {
-	p := start(t, open(t, sandbox.Helper{}), spec(t, "agent", "hog"))
+	p := start(t, open(t, backend.Helper{}), spec(t, "agent", "hog"))
 	select {
 	case <-p.Done():
 	case <-time.After(30 * time.Second):
@@ -343,7 +343,7 @@ func TestCPULimit(t *testing.T) {
 	sp := spec(t, "agent", "spin")
 	sp.Limits.CPUs = 0.5
 	var used float64
-	if _, err := fmt.Sscan(finish(t, start(t, open(t, sandbox.Helper{}), sp)), &used); err != nil {
+	if _, err := fmt.Sscan(finish(t, start(t, open(t, backend.Helper{}), sp)), &used); err != nil {
 		t.Fatal(err)
 	}
 	if used < 0.2 || used > 1.3 {
@@ -352,13 +352,13 @@ func TestCPULimit(t *testing.T) {
 }
 
 func TestDiskLimit(t *testing.T) {
-	if out := finish(t, start(t, open(t, sandbox.Helper{}), spec(t, "agent", "fill"))); out != fmt.Sprint(4<<20, " true") {
+	if out := finish(t, start(t, open(t, backend.Helper{}), spec(t, "agent", "fill"))); out != fmt.Sprint(4<<20, " true") {
 		t.Errorf("wrote %s, want the 4 MiB limit", out)
 	}
 }
 
 func TestNothingOutlivesTheProcess(t *testing.T) {
-	p := start(t, open(t, sandbox.Helper{}), spec(t, "agent", "daemon"))
+	p := start(t, open(t, backend.Helper{}), spec(t, "agent", "daemon"))
 	if out := finish(t, p); out != "started" {
 		t.Fatalf("daemon: %q", out)
 	}
@@ -366,7 +366,7 @@ func TestNothingOutlivesTheProcess(t *testing.T) {
 }
 
 func TestOutputFlood(t *testing.T) {
-	p := start(t, open(t, sandbox.Helper{}), spec(t, "agent", "flood"))
+	p := start(t, open(t, backend.Helper{}), spec(t, "agent", "flood"))
 	select {
 	case <-p.Done():
 	case <-time.After(30 * time.Second):
@@ -391,7 +391,7 @@ func leftovers(t *testing.T, marker string) {
 
 // Killing the helper must not free the sandboxes.
 func TestKilledHelper(t *testing.T) {
-	s, err := sandbox.Helper{}.Open(t.Context())
+	s, err := backend.Helper{}.Open(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +410,7 @@ func TestKilledHelper(t *testing.T) {
 		}
 	}
 	leftovers(t, "orphan-marker")
-	open(t, sandbox.Helper{}) // the next helper removes the old cgroup
+	open(t, backend.Helper{}) // the next helper removes the old cgroup
 	for _, root := range []string{"/sys/fs/cgroup", "/sys/fs/cgroup/unified", "/sys/fs/cgroup/cpu,cpuacct"} {
 		if groups, _ := filepath.Glob(root + "/simbox/*/*/cgroup.procs"); len(groups) != 0 {
 			t.Errorf("cgroups left: %v", groups)
@@ -458,12 +458,12 @@ func TestMissingProtectionStopsTheRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrapper := func(script string) sandbox.Helper {
+	wrapper := func(script string) backend.Helper {
 		path := filepath.Join(t.TempDir(), "simbox")
 		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		return sandbox.Helper{Path: path}
+		return backend.Helper{Path: path}
 	}
 	t.Run("no cgroups", func(t *testing.T) {
 		h := wrapper("exec unshare -m sh -c 'umount -R /sys/fs/cgroup; exec " + simbox + " serve'\n")
@@ -474,9 +474,9 @@ func TestMissingProtectionStopsTheRun(t *testing.T) {
 	t.Run("private path that is not in the image", func(t *testing.T) {
 		sp := spec(t, "agent", "sleep")
 		sp.Hide = []string{"/answers"}
-		_, err := open(t, sandbox.Helper{}).Start(t.Context(), sp)
-		var unavailable *sandbox.UnavailableError
-		if !errors.As(err, &unavailable) || unavailable.Protection != sandbox.Filesystem {
+		_, err := open(t, backend.Helper{}).Start(t.Context(), sp)
+		var unavailable *backend.UnavailableError
+		if !errors.As(err, &unavailable) || unavailable.Protection != backend.Filesystem {
 			t.Errorf("err = %v", err)
 		}
 	})
@@ -486,14 +486,14 @@ func TestMissingProtectionStopsTheRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		sp.Write = []string{"/data/x"}
-		if _, err := open(t, sandbox.Helper{}).Start(t.Context(), sp); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		if _, err := open(t, backend.Helper{}).Start(t.Context(), sp); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 			t.Errorf("err = %v", err)
 		}
 	})
 }
 
 func BenchmarkStart(b *testing.B) {
-	s, err := sandbox.Helper{}.Open(b.Context())
+	s, err := backend.Helper{}.Open(b.Context())
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -510,9 +510,9 @@ func BenchmarkStart(b *testing.B) {
 		b.Fatal(err)
 	}
 	for b.Loop() {
-		p, err := s.Start(b.Context(), sandbox.Spec{
+		p, err := s.Start(b.Context(), backend.Spec{
 			Name: "agent", RootFS: root, Command: []string{"/role", "syscalls"}, Write: []string{"/work"},
-			Limits: sandbox.Limits{Memory: 128 << 20, CPUs: 1, Processes: 32, Disk: 4 << 20},
+			Limits: backend.Limits{Memory: 128 << 20, CPUs: 1, Processes: 32, Disk: 4 << 20},
 		})
 		if err != nil {
 			b.Fatal(err)

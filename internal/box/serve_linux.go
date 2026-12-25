@@ -15,13 +15,13 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"example.com/simulation-go/backend"
 	"example.com/simulation-go/internal/wire"
-	"example.com/simulation-go/sandbox"
 )
 
 // protectionError names the protection that could not be put in place.
 func protectionError(name string, err error) error {
-	return &sandbox.UnavailableError{Protection: name, Reason: err.Error()}
+	return &backend.UnavailableError{Protection: name, Reason: err.Error()}
 }
 
 type server struct {
@@ -128,7 +128,7 @@ func (s *server) handle(ctx context.Context, r wire.Request) {
 func (s *server) start(b *box, data json.RawMessage) {
 	if err := b.start(data); err != nil {
 		e := wire.Event{ID: b.id, Type: wire.Failed, Error: err.Error()}
-		var unavailable *sandbox.UnavailableError
+		var unavailable *backend.UnavailableError
 		if errors.As(err, &unavailable) {
 			e.Protection, e.Error = unavailable.Protection, unavailable.Reason
 		}

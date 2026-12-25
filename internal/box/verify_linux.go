@@ -11,12 +11,12 @@ import (
 	"strconv"
 	"strings"
 
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 // verify reads back from the kernel what applies to the process that is about
 // to become the command. It reports only what it could confirm.
-func (b *box) verify() ([]sandbox.Protection, error) {
+func (b *box) verify() ([]backend.Protection, error) {
 	proc := fmt.Sprintf("/proc/%d", b.cmd.Process.Pid)
 	status, err := readStatus(proc + "/status")
 	if err != nil {
@@ -30,24 +30,24 @@ func (b *box) verify() ([]sandbox.Protection, error) {
 		name  string
 		check func() (string, error)
 	}{
-		{sandbox.Filesystem, func() (string, error) { return b.verifyFilesystem(proc, mounts) }},
-		{sandbox.Processes, func() (string, error) {
+		{backend.Filesystem, func() (string, error) { return b.verifyFilesystem(proc, mounts) }},
+		{backend.Processes, func() (string, error) {
 			if status["NSpid"] == "" || !strings.HasSuffix(status["NSpid"], "\t1") {
 				return "", fmt.Errorf("it is not the first process of its own namespace (NSpid %q)", status["NSpid"])
 			}
 			return "own PID namespace", separate(proc, "pid")
 		}},
-		{sandbox.Network, func() (string, error) { return b.verifyNetwork(proc) }},
-		{sandbox.IPC, func() (string, error) { return "own IPC namespace", separate(proc, "ipc") }},
-		{sandbox.Hostname, func() (string, error) { return "own UTS namespace", separate(proc, "uts") }},
-		{sandbox.User, func() (string, error) {
+		{backend.Network, func() (string, error) { return b.verifyNetwork(proc) }},
+		{backend.IPC, func() (string, error) { return "own IPC namespace", separate(proc, "ipc") }},
+		{backend.Hostname, func() (string, error) { return "own UTS namespace", separate(proc, "uts") }},
+		{backend.User, func() (string, error) {
 			want := strings.Join(slices.Repeat([]string{strconv.Itoa(b.uid)}, 4), "\t")
 			if status["Uid"] != want || status["Gid"] != want || status["Groups"] != "" {
 				return "", fmt.Errorf("uid %q gid %q groups %q", status["Uid"], status["Gid"], status["Groups"])
 			}
 			return fmt.Sprintf("unprivileged user %d", b.uid), nil
 		}},
-		{sandbox.Capabilities, func() (string, error) {
+		{backend.Capabilities, func() (string, error) {
 			for _, set := range []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"} {
 				if strings.Trim(status[set], "0") != "" || status[set] == "" {
 					return "", fmt.Errorf("%s is %q", set, status[set])
@@ -55,31 +55,31 @@ func (b *box) verify() ([]sandbox.Protection, error) {
 			}
 			return "none, and none can be gained", nil
 		}},
-		{sandbox.NoNewPrivs, func() (string, error) {
+		{backend.NoNewPrivs, func() (string, error) {
 			return "set", expect("NoNewPrivs", status["NoNewPrivs"], "1")
 		}},
-		{sandbox.Syscalls, func() (string, error) {
+		{backend.Syscalls, func() (string, error) {
 			return "seccomp allowlist", expect("Seccomp", status["Seccomp"], "2")
 		}},
-		{sandbox.Memory, func() (string, error) { return b.verifyMemory(proc) }},
-		{sandbox.ProcessLimit, func() (string, error) {
+		{backend.Memory, func() (string, error) { return b.verifyMemory(proc) }},
+		{backend.ProcessLimit, func() (string, error) {
 			want := strconv.Itoa(b.spec.Limits.Processes)
 			return want + " processes and threads", b.cgroup.expect("pids.max", want)
 		}},
-		{sandbox.CPU, func() (string, error) { return b.verifyCPU(proc) }},
-		{sandbox.Disk, func() (string, error) { return b.verifyDisk(mounts) }},
-		{sandbox.Cleanup, func() (string, error) {
+		{backend.CPU, func() (string, error) { return b.verifyCPU(proc) }},
+		{backend.Disk, func() (string, error) { return b.verifyDisk(mounts) }},
+		{backend.Cleanup, func() (string, error) {
 			_, err := os.Stat(b.cgroup.file("cgroup.kill"))
 			return "the whole cgroup is killed at the end", err
 		}},
 	}
-	var got []sandbox.Protection
+	var got []backend.Protection
 	for _, c := range checks {
 		detail, err := c.check()
 		if err != nil {
 			return nil, protectionError(c.name, fmt.Errorf("could not confirm it: %w", err))
 		}
-		got = append(got, sandbox.Protection{Name: c.name, Detail: detail})
+		got = append(got, backend.Protection{Name: c.name, Detail: detail})
 	}
 	return got, nil
 }

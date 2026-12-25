@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 // Options are the choices of one run rather than of the simulation.
@@ -23,8 +23,8 @@ type Options struct {
 	// Agents replaces the agents of the named participants, for example to
 	// run the same simulation with another model.
 	Agents map[string]Agent
-	// Backend starts sandboxes. It defaults to sandbox.Default().
-	Backend sandbox.Backend
+	// Backend starts sandboxes. It defaults to backend.Default().
+	Backend backend.Backend
 }
 
 // Result holds every attempt of a run.
@@ -82,7 +82,7 @@ type PlayerStats struct {
 // ProcessReport describes one sandbox after it ended.
 type ProcessReport struct {
 	Image    string               `json:"image"`
-	Enforced []sandbox.Protection `json:"enforced"`
+	Enforced []backend.Protection `json:"enforced"`
 	Exit     string               `json:"exit"`
 	Stderr   string               `json:"stderr,omitempty"`
 }
@@ -142,7 +142,7 @@ func (s Simulation[A, O]) Run(ctx context.Context, o Options) (*Result, error) {
 			continue
 		}
 		errs = append(errs, fmt.Errorf("attempt %d: %w", a.Number, a.Err))
-		var unavailable *sandbox.UnavailableError
+		var unavailable *backend.UnavailableError
 		if ctx.Err() != nil || errors.As(a.Err, &unavailable) {
 			break
 		}
@@ -175,7 +175,7 @@ func (s Simulation[A, O]) players() []string {
 	return names
 }
 
-func (s Simulation[A, O]) attempt(ctx context.Context, session sandbox.Session, schema *schema, number int, seed uint64) Attempt {
+func (s Simulation[A, O]) attempt(ctx context.Context, session backend.Session, schema *schema, number int, seed uint64) Attempt {
 	began := time.Now()
 	a := Attempt{Number: number, Seed: seed, Processes: map[string]ProcessReport{}}
 	a.Log = &Log{
@@ -301,20 +301,20 @@ func actionSchema[A any]() (*schema, error) {
 // lazySession opens the backend when the first process starts, so a
 // simulation without processes needs no sandbox.
 type lazySession struct {
-	backend sandbox.Backend
+	backend backend.Backend
 
 	mu      sync.Mutex
-	session sandbox.Session
+	session backend.Session
 }
 
-func newLazySession(b sandbox.Backend) *lazySession {
+func newLazySession(b backend.Backend) *lazySession {
 	if b == nil {
-		b = sandbox.Default()
+		b = backend.Default()
 	}
 	return &lazySession{backend: b}
 }
 
-func (s *lazySession) Start(ctx context.Context, spec sandbox.Spec) (sandbox.Process, error) {
+func (s *lazySession) Start(ctx context.Context, spec backend.Spec) (backend.Process, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.session == nil {

@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 // maxLine is the longest line accepted from a process.
@@ -23,7 +23,7 @@ const stopTimeout = 20 * time.Second
 
 // launcher starts the sandboxes of one attempt.
 type launcher struct {
-	session  sandbox.Session
+	session  backend.Session
 	defaults boxDefaults
 
 	mu    sync.Mutex
@@ -43,8 +43,8 @@ func (l *launcher) start(ctx context.Context, name string, p Process) (*box, err
 	l.mu.Lock()
 	l.boxes = append(l.boxes, b)
 	l.mu.Unlock()
-	if missing := sandbox.Missing(proc.Enforced()); len(missing) > 0 {
-		return nil, fmt.Errorf("start %q: %w", name, &sandbox.UnavailableError{
+	if missing := backend.Missing(proc.Enforced()); len(missing) > 0 {
+		return nil, fmt.Errorf("start %q: %w", name, &backend.UnavailableError{
 			Protection: strings.Join(missing, ", "),
 			Reason:     "the sandbox backend did not confirm it",
 		})
@@ -79,7 +79,7 @@ func (l *launcher) stop() (map[string]ProcessReport, error) {
 // box is a running sandbox that speaks JSON lines.
 type box struct {
 	name  string
-	proc  sandbox.Process
+	proc  backend.Process
 	lines chan []byte
 
 	tooLong atomic.Bool

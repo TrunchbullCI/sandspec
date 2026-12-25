@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 // localBackend runs processes without any isolation. It exists only in tests,
 // so the engine can be tested on any machine. Commands re-run this test
 // binary; see TestMain.
 type localBackend struct {
-	claims func() []sandbox.Protection
+	claims func() []backend.Protection
 
 	mu      sync.Mutex
 	started []string
@@ -30,19 +30,19 @@ type localBackend struct {
 }
 
 func newLocalBackend() *localBackend {
-	return &localBackend{claims: func() []sandbox.Protection {
-		var all []sandbox.Protection
-		for _, name := range sandbox.Required() {
-			all = append(all, sandbox.Protection{Name: name, Detail: "claimed by a test"})
+	return &localBackend{claims: func() []backend.Protection {
+		var all []backend.Protection
+		for _, name := range backend.Required() {
+			all = append(all, backend.Protection{Name: name, Detail: "claimed by a test"})
 		}
 		return all
 	}}
 }
 
-func (b *localBackend) Open(context.Context) (sandbox.Session, error) { return b, nil }
+func (b *localBackend) Open(context.Context) (backend.Session, error) { return b, nil }
 func (b *localBackend) Close() error                                  { return nil }
 
-func (b *localBackend) Start(_ context.Context, spec sandbox.Spec) (sandbox.Process, error) {
+func (b *localBackend) Start(_ context.Context, spec backend.Spec) (backend.Process, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -81,8 +81,8 @@ type localProcess struct {
 	in     io.WriteCloser
 	out    *io.PipeReader
 	stderr bytes.Buffer
-	claims []sandbox.Protection
-	exit   sandbox.Exit
+	claims []backend.Protection
+	exit   backend.Exit
 	done   chan struct{}
 	stop   func()
 }
@@ -90,10 +90,10 @@ type localProcess struct {
 func (p *localProcess) Write(b []byte) (int, error)    { return p.in.Write(b) }
 func (p *localProcess) CloseInput() error              { return p.in.Close() }
 func (p *localProcess) Output() io.Reader              { return p.out }
-func (p *localProcess) Enforced() []sandbox.Protection { return p.claims }
+func (p *localProcess) Enforced() []backend.Protection { return p.claims }
 func (p *localProcess) Image() string                  { return "none" }
 func (p *localProcess) Done() <-chan struct{}          { return p.done }
-func (p *localProcess) Exit() sandbox.Exit             { return p.exit }
+func (p *localProcess) Exit() backend.Exit             { return p.exit }
 func (p *localProcess) Diagnostics() string {
 	<-p.done
 	return p.stderr.String()

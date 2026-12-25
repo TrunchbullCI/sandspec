@@ -24,7 +24,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	sim "example.com/simulation-go"
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 // roles are what this test binary does when it runs inside a sandbox.
@@ -49,14 +49,14 @@ var roles = map[string]func(args []string){
 
 // library stands in for a program that uses the library and gets killed.
 func library(args []string) {
-	s, err := sandbox.Helper{}.Open(context.Background())
+	s, err := backend.Helper{}.Open(context.Background())
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-	_, err = s.Start(context.Background(), sandbox.Spec{
+	_, err = s.Start(context.Background(), backend.Spec{
 		Name: "agent", RootFS: args[0], Command: []string{"/role", "flood", "deserted-marker"},
-		Limits: sandbox.Limits{Memory: 128 << 20, CPUs: 1, Processes: 32, Disk: 1 << 20},
+		Limits: backend.Limits{Memory: 128 << 20, CPUs: 1, Processes: 32, Disk: 1 << 20},
 	})
 	fmt.Println("started", err)
 	time.Sleep(time.Hour)

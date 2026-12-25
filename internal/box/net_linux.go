@@ -14,18 +14,18 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 // hostEntry is one reachable destination and the address that stands for it
 // inside the sandbox.
 type hostEntry struct {
-	Endpoint sandbox.Endpoint
+	Endpoint backend.Endpoint
 	IP       string
 	Name     string // for /etc/hosts; empty when the host is an address
 }
 
-func hostEntries(endpoints []sandbox.Endpoint) ([]hostEntry, error) {
+func hostEntries(endpoints []backend.Endpoint) ([]hostEntry, error) {
 	var entries []hostEntry
 	ips := map[string]string{}
 	for _, e := range endpoints {
@@ -176,7 +176,7 @@ func relayConn(a, b net.Conn) {
 	<-done
 }
 
-func (b *box) dial(e sandbox.Endpoint) (net.Conn, error) {
+func (b *box) dial(e backend.Endpoint) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
 	defer cancel()
 	if e.Process {
@@ -213,7 +213,7 @@ func public(a netip.Addr) bool {
 }
 
 // dialPeer connects to another sandbox, waiting for it to listen.
-func (b *box) dialPeer(ctx context.Context, e sandbox.Endpoint) (net.Conn, error) {
+func (b *box) dialPeer(ctx context.Context, e backend.Endpoint) (net.Conn, error) {
 	for {
 		peer := b.server.peer(e.Host)
 		if peer == nil {

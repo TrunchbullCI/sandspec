@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"example.com/simulation-go/backend"
 	"example.com/simulation-go/internal/wire"
-	"example.com/simulation-go/sandbox"
 )
 
 const (
@@ -31,11 +31,11 @@ const (
 type box struct {
 	id     int
 	server *server
-	spec   sandbox.Spec
+	spec   backend.Spec
 	uid    int
 
 	image    string
-	enforced []sandbox.Protection
+	enforced []backend.Protection
 	cgroup   *cgroup
 	cmd      *exec.Cmd
 	control  *os.File
@@ -78,7 +78,7 @@ func (b *box) running() bool {
 
 // setup is what the init process needs to build the sandbox from inside.
 type setup struct {
-	Spec  sandbox.Spec
+	Spec  backend.Spec
 	Lower string
 	UID   int
 	Hosts []hostEntry
@@ -117,12 +117,12 @@ func (b *box) start(spec json.RawMessage) error {
 		return err
 	}
 	if b.netns, err = os.Open(fmt.Sprintf("/proc/%d/ns/net", b.cmd.Process.Pid)); err != nil {
-		return protectionError(sandbox.Network, err)
+		return protectionError(backend.Network, err)
 	}
 	for _, h := range s.Hosts {
 		l, err := b.forward(h)
 		if err != nil {
-			return protectionError(sandbox.Network, fmt.Errorf("forward to %s: %w", h.Endpoint.Host, err))
+			return protectionError(backend.Network, fmt.Errorf("forward to %s: %w", h.Endpoint.Host, err))
 		}
 		b.forwards = append(b.forwards, l)
 	}
@@ -209,11 +209,11 @@ func (b *box) fork() error {
 		Setsid:      true,
 	}
 	if err := b.server.forker.do(cmd.Start); err != nil {
-		return protectionError(sandbox.Processes, fmt.Errorf("create namespaces: %w", err))
+		return protectionError(backend.Processes, fmt.Errorf("create namespaces: %w", err))
 	}
 	b.cmd = cmd
 	if err := b.cgroup.add(cmd.Process.Pid); err != nil {
-		return protectionError(sandbox.CPU, err)
+		return protectionError(backend.CPU, err)
 	}
 	return nil
 }
@@ -281,7 +281,7 @@ func (b *box) run() {
 	wg.Go(func() { relay(wire.Errors, b.stderr) })
 	wg.Wait()
 	_ = b.cmd.Wait() // the exit is read from ProcessState
-	exit := sandbox.Exit{Code: b.cmd.ProcessState.ExitCode(), OutOfMemory: b.cgroup.outOfMemory()}
+	exit := backend.Exit{Code: b.cmd.ProcessState.ExitCode(), OutOfMemory: b.cgroup.outOfMemory()}
 	if status, ok := b.cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 		exit.Signal = unix.SignalName(status.Signal())
 	}

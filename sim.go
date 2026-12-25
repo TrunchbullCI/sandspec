@@ -18,7 +18,7 @@ import (
 	"strconv"
 	"strings"
 
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 // Simulation declares everything about a simulation. A is the type of an
@@ -226,9 +226,9 @@ func (s Simulation[A, O]) boxDefaults() boxDefaults {
 	return d
 }
 
-func (p Process) spec(name string, d boxDefaults) (sandbox.Spec, error) {
-	fail := func(err error) (sandbox.Spec, error) {
-		return sandbox.Spec{}, fmt.Errorf("process %q: %w", name, err)
+func (p Process) spec(name string, d boxDefaults) (backend.Spec, error) {
+	fail := func(err error) (backend.Spec, error) {
+		return backend.Spec{}, fmt.Errorf("process %q: %w", name, err)
 	}
 	if len(p.Command) == 0 {
 		return fail(errors.New("Command is required"))
@@ -237,10 +237,10 @@ func (p Process) spec(name string, d boxDefaults) (sandbox.Spec, error) {
 	if limits.Memory < 0 || limits.CPUs < 0 || limits.Processes < 0 || limits.Disk < 0 {
 		return fail(errors.New("limits must not be negative"))
 	}
-	spec := sandbox.Spec{
+	spec := backend.Spec{
 		Name: name, Command: p.Command, Env: p.Env, Dir: p.Dir,
 		Image: d.image, RootFS: d.rootfs, Write: p.Access.Write,
-		Limits: sandbox.Limits(limits),
+		Limits: backend.Limits(limits),
 	}
 	if p.Image != "" {
 		spec.Image, spec.RootFS = p.Image, ""
@@ -267,7 +267,7 @@ func (p Process) spec(name string, d boxDefaults) (sandbox.Spec, error) {
 		if err := checkPath("File", f.Path); err != nil {
 			return fail(err)
 		}
-		spec.Files = append(spec.Files, sandbox.File(f))
+		spec.Files = append(spec.Files, backend.File(f))
 	}
 	for _, c := range p.Access.Connect {
 		host, portText, err := net.SplitHostPort(c)
@@ -278,7 +278,7 @@ func (p Process) spec(name string, d boxDefaults) (sandbox.Spec, error) {
 		if err != nil || port < 1 || port > 65535 || host == "" {
 			return fail(fmt.Errorf("Connect %q must be host:port", c))
 		}
-		spec.Connect = append(spec.Connect, sandbox.Endpoint{
+		spec.Connect = append(spec.Connect, backend.Endpoint{
 			Host: host, Port: port, Process: slices.Contains(d.peers, host),
 		})
 	}

@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 // Init runs as the first process of a new sandbox, still as root. It builds
@@ -29,7 +29,7 @@ func Init() {
 	in := bufio.NewReader(control)
 	fail := func(err error) {
 		m := stage{Error: err.Error()}
-		var unavailable *sandbox.UnavailableError
+		var unavailable *backend.UnavailableError
 		if errors.As(err, &unavailable) {
 			m.Protection, m.Error = unavailable.Protection, unavailable.Reason
 		}
@@ -83,7 +83,7 @@ const noExtras = unix.MS_NOSUID | unix.MS_NODEV
 
 // build creates the filesystem, moves into it, and brings up loopback.
 func (s *setup) build() error {
-	filesystem := func(err error) error { return protectionError(sandbox.Filesystem, err) }
+	filesystem := func(err error) error { return protectionError(backend.Filesystem, err) }
 	size := int64(4 << 20)
 	for _, f := range s.Spec.Files {
 		size += int64(len(f.Data)) + 4096
@@ -121,7 +121,7 @@ func (s *setup) build() error {
 		return filesystem(err)
 	}
 	if err := s.mountWritable(root); err != nil {
-		return protectionError(sandbox.Disk, err)
+		return protectionError(backend.Disk, err)
 	}
 	if err := unix.Chdir(root); err != nil {
 		return err
@@ -136,10 +136,10 @@ func (s *setup) build() error {
 		return err
 	}
 	if err := unix.Sethostname([]byte(s.Spec.Name)); err != nil {
-		return protectionError(sandbox.Hostname, err)
+		return protectionError(backend.Hostname, err)
 	}
 	if err := loopback(s.Hosts); err != nil {
-		return protectionError(sandbox.Network, err)
+		return protectionError(backend.Network, err)
 	}
 	return nil
 }
@@ -178,7 +178,7 @@ func (s *setup) writable(name string) bool {
 	return slices.ContainsFunc(s.Spec.Write, func(w string) bool { return inside(name, w) })
 }
 
-func writeFile(root string, f sandbox.File, uid int) error {
+func writeFile(root string, f backend.File, uid int) error {
 	dir, err := makeDir(root, path.Dir(f.Path))
 	if err != nil {
 		return err
@@ -219,7 +219,7 @@ func (s *setup) populate(root string) error {
 			hosts += h.IP + " " + h.Name + "\n"
 		}
 	}
-	files := []sandbox.File{
+	files := []backend.File{
 		{Path: "/etc/hosts", Data: []byte(hosts)},
 		{Path: "/etc/resolv.conf"},
 		{Path: "/etc/hostname", Data: []byte(s.Spec.Name + "\n")},
@@ -237,7 +237,7 @@ func (s *setup) populate(root string) error {
 		if len(old) > 0 && old[len(old)-1] != '\n' {
 			old = append(old, '\n')
 		}
-		files = append(files, sandbox.File{Path: name, Data: append(old, entry...)})
+		files = append(files, backend.File{Path: name, Data: append(old, entry...)})
 	}
 	for _, f := range append(files, s.Spec.Files...) {
 		if s.writable(f.Path) {
@@ -263,18 +263,18 @@ func (s *setup) hide(root, empty string) error {
 	for _, name := range s.Spec.Hide {
 		full, err := under(root, name)
 		if err != nil {
-			return protectionError(sandbox.Filesystem, err)
+			return protectionError(backend.Filesystem, err)
 		}
 		info, err := os.Lstat(full)
 		if err != nil {
-			return protectionError(sandbox.Filesystem, fmt.Errorf("private path %s is not in the image", name))
+			return protectionError(backend.Filesystem, fmt.Errorf("private path %s is not in the image", name))
 		}
 		cover := blank
 		if info.IsDir() {
 			cover = empty
 		}
 		if err := bindReadOnly(cover, full); err != nil {
-			return protectionError(sandbox.Filesystem, err)
+			return protectionError(backend.Filesystem, err)
 		}
 	}
 	return nil
@@ -419,7 +419,7 @@ func (s *setup) lockDown() error {
 	if err := unix.CloseRange(3, ^uint(0), unix.CLOSE_RANGE_CLOEXEC); err != nil {
 		return fmt.Errorf("close_range: %w", err)
 	}
-	capabilities := func(err error) error { return protectionError(sandbox.Capabilities, err) }
+	capabilities := func(err error) error { return protectionError(backend.Capabilities, err) }
 	for c := uintptr(0); c <= 63; c++ {
 		err := unix.Prctl(unix.PR_CAPBSET_DROP, c, 0, 0, 0)
 		if errors.Is(err, unix.EINVAL) {
@@ -437,11 +437,11 @@ func (s *setup) lockDown() error {
 		syscall.Setresgid(s.UID, s.UID, s.UID),
 		syscall.Setresuid(s.UID, s.UID, s.UID),
 	); err != nil {
-		return protectionError(sandbox.User, err)
+		return protectionError(backend.User, err)
 	}
 	// Changing the user cleared the signal set when this process started.
 	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0); err != nil {
-		return protectionError(sandbox.Cleanup, err)
+		return protectionError(backend.Cleanup, err)
 	}
 	return installFilter()
 }

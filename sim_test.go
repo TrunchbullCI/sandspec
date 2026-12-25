@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 func raceIn(mode Mode, agents ...Agent) Simulation[move, track] {
@@ -390,12 +390,12 @@ func TestLateAnswerIsDropped(t *testing.T) {
 func TestBackendMustConfirmEverything(t *testing.T) {
 	b := newLocalBackend()
 	all := b.claims()
-	b.claims = func() []sandbox.Protection {
-		return slices.DeleteFunc(slices.Clone(all), func(p sandbox.Protection) bool { return p.Name == sandbox.Network })
+	b.claims = func() []backend.Protection {
+		return slices.DeleteFunc(slices.Clone(all), func(p backend.Protection) bool { return p.Name == backend.Network })
 	}
 	r, err := raceIn(TurnBased{}, role("walker")).Run(t.Context(), Options{Backend: b, Attempts: 3})
-	var unavailable *sandbox.UnavailableError
-	if !errors.As(err, &unavailable) || unavailable.Protection != sandbox.Network {
+	var unavailable *backend.UnavailableError
+	if !errors.As(err, &unavailable) || unavailable.Protection != backend.Network {
 		t.Fatalf("err = %v", err)
 	}
 	if len(r.Attempts) != 1 || r.Attempts[0].Steps != 0 || len(b.stopped) != 1 {

@@ -9,7 +9,7 @@ import (
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 
-	"example.com/simulation-go/sandbox"
+	"example.com/simulation-go/backend"
 )
 
 // installFilter applies Docker's default seccomp profile, for a process
@@ -23,7 +23,7 @@ func installFilter() error {
 		})
 	}
 	if err != nil {
-		return protectionError(sandbox.Syscalls, err)
+		return protectionError(backend.Syscalls, err)
 	}
 	return nil
 }

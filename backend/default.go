@@ -1,4 +1,4 @@
-package sandbox
+package backend
 
 // Default returns the backend for this machine: the simbox helper directly on
 // Linux, and inside a Lima virtual machine on a Mac.
