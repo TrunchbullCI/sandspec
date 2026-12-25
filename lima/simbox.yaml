@@ -1,0 +1,11 @@
+# Linux VM that runs the sandbox helper on a Mac.
+# No host directories are mounted: everything a sandbox needs is sent to it.
+base: template:ubuntu-26.04
+cpus: 2
+memory: 3GiB
+disk: 12GiB
+plain: true
+mounts: []
+containerd:
+  system: false
+  user: false

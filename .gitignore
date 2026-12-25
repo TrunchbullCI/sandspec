@@ -1,0 +1,4 @@
+/bin/
+*.test
+*.log.jsonl
+.DS_Store
