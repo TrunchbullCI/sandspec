@@ -93,6 +93,18 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 		return wrong(err)
 	}
 	rest := fs.Args()
+	// Flags may follow a name, except where the rest is a command to run.
+	if command != "run" {
+		for i := 0; i < len(rest); i++ {
+			if strings.HasPrefix(rest[i], "-") {
+				if err := fs.Parse(rest[i:]); err != nil {
+					return wrong(err)
+				}
+				rest = append(slices.Clone(rest[:i]), fs.Args()...)
+				i--
+			}
+		}
+	}
 	kind, target, _ := strings.Cut(*where, ":")
 	switch kind {
 	case "fly":
@@ -199,6 +211,9 @@ func (a *app) up(ctx context.Context, ttl time.Duration) error {
 	if err := a.s.Check(); err != nil {
 		return fmt.Errorf("the declaration has mistakes:\n%w", err)
 	}
+	if err := a.s.CheckKeys(); err != nil {
+		return err
+	}
 	began := time.Now()
 	vm, err := a.provider.Create(ctx, a.s.Name(), ttl, a.say)
 	if err != nil {
@@ -210,8 +225,17 @@ func (a *app) up(ctx context.Context, ttl time.Duration) error {
 		return fmt.Errorf("%w\nthe host is still there for another try; \"down\" removes it", err)
 	}
 	defer l.Close()
+	until := time.Now().Add(ttl)
+	// A host that was already there keeps its own expiry.
+	if all, err := a.provider.List(ctx); err == nil {
+		for _, e := range all {
+			if e.Name == a.s.Name() && !e.Expires.IsZero() && e.Expires.Before(until) {
+				until = e.Expires
+			}
+		}
+	}
 	fmt.Fprintf(a.out, "%s is ready on %s until %s (host %s, total %s)\n", a.s.Name(), vm,
-		time.Now().Add(ttl).Format("15:04"), round(created), round(time.Since(began)))
+		until.Format("15:04"), round(created), round(time.Since(began)))
 	a.report(l)
 	return nil
 }
@@ -285,15 +309,19 @@ func (a *app) harness(ctx context.Context, l *sandbox.Live, name string, asJSON 
 			"summary": r.Summary, "exit": r.Exit, "requests": r.Requests, "seconds": r.Duration.Seconds(),
 		})
 	}
-	fmt.Fprintf(a.out, "%s\n\n%s in %s, %d requests, %d tokens in, %d out", r.Text, r.Exit, round(r.Duration), r.Requests, r.InputTokens, r.OutputTokens)
-	if r.CostUSD > 0 {
-		fmt.Fprintf(a.out, ", about $%.2f by its own estimate", r.CostUSD)
-	}
-	fmt.Fprintln(a.out)
+	fmt.Fprintf(a.out, "%s\n\n%s\n", r.Text, harnessCost(r))
 	if !r.Done {
 		return fmt.Errorf("the harness did not finish: %s", r.Error)
 	}
 	return nil
+}
+
+func harnessCost(r sandbox.HarnessResult) string {
+	text := fmt.Sprintf("%s in %s, %d requests, %d tokens in, %d out", r.Exit, round(r.Duration), r.Requests, r.InputTokens, r.OutputTokens)
+	if r.CostUSD > 0 {
+		text += fmt.Sprintf(", about $%.2f by its own estimate", r.CostUSD)
+	}
+	return text
 }
 
 func (a *app) list(ctx context.Context) error {
@@ -350,8 +378,15 @@ func (a *app) play(ctx context.Context, scenarios []sim.Scenario, args []string,
 		return fmt.Errorf("name one scenario: %s", strings.Join(names, ", "))
 	}
 	s := scenarios[at]
-	if err := s.Validate(); err != nil {
+	if err := errors.Join(s.Validate(), s.Sandbox.CheckKeys()); err != nil {
 		return err
+	}
+	for _, p := range s.Participants {
+		if m, ok := p.Agent.(sim.Model); ok && (m.BaseURL == "" || m.Name == "") {
+			return fmt.Errorf("participant %q: Model needs BaseURL and Name", p.Name)
+		} else if ok && m.KeyEnv != "" && os.Getenv(m.KeyEnv) == "" {
+			return fmt.Errorf("participant %q: the environment variable %s is not set", p.Name, m.KeyEnv)
+		}
 	}
 	vm, err := a.provider.Create(ctx, s.Sandbox.Name(), ttl, a.say)
 	if err != nil {
@@ -384,6 +419,13 @@ func (a *app) play(ctx context.Context, scenarios []sim.Scenario, args []string,
 			if p.Usage != nil {
 				fmt.Fprintf(a.out, "  %s: %d requests, %d tokens in, %d out\n", name, p.Usage.Requests, p.Usage.InputTokens, p.Usage.OutputTokens)
 			}
+		}
+		for name, h := range t.Harnesses {
+			fmt.Fprintf(a.out, "  %s: %s", name, harnessCost(h))
+			if !h.Done {
+				fmt.Fprintf(a.out, "; it did not finish: %s", h.Error)
+			}
+			fmt.Fprintln(a.out)
 		}
 		if logTo != "" {
 			if err := writeLog(logTo, t); err != nil {

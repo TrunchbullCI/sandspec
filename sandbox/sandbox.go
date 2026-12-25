@@ -1,4 +1,4 @@
-// Package sandbox declares a Linux machine and runs it on a throwaway VM.
+// Package sandbox declares a Linux sandbox and runs it on a throwaway VM.
 //
 // [New] takes a base image and items: packages, users, files, systemd
 // services, network rules, coding agents. [Sandbox.Up] builds it as root,

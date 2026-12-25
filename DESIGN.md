@@ -200,6 +200,8 @@ go run . up --ttl 1h           build, boot and verify on a remote host
 go run . run --as ops -- cmd   run a command, or the declared harness with no command
 go run . logs -f               follow output, or --network for the connection log
 go run . fetch /srv/shop out/  copy files out
+go run . reset                 go back to a clean copy
+go run . sim keep-it-up        play a scenario on a host of its own
 go run . down                  destroy the host
 simbox list | down --all       only what this tool created
 ```
@@ -225,20 +227,17 @@ var FixTheShop = sim.Scenario{
 		Instructions: "The shop does not answer on port 80. Fix it, and keep it fixed.",
 		Agent:        sim.Model{BaseURL: "https://api.example.com/v1", Name: "some-model", KeyEnv: "API_KEY"},
 	}},
-	Events: []sim.Event{
-		// Without a time these happen before the first turn. The agent has a
-		// way to fix each: it can write app.py and may restart the service.
-		{Name: "a typo", Do: sim.Exec("sed -i 's/PORT/PROT/' /srv/shop/app.py && systemctl restart shop")},
-		{Name: "a file nobody can read", Do: sim.Exec("rm /srv/shop/data/menu.json && ln -s /nowhere /srv/shop/data/menu.json")},
-		{Name: "a deploy goes wrong", Turn: 5, Do: sim.KillService("shop")},
+	Events: []sim.Happening{
+		// Without a turn these happen before the first one. The agent has a
+		// way to fix each: it can write in /srv/shop and may restart the service.
+		{Name: "a bad edit", Do: sim.Exec("sed -i ... /srv/shop/app.py && systemctl restart shop")},
+		{Name: "a lost menu", Do: sim.Exec("rm /srv/shop/data/menu.json")}, // a backup is next to it
+		{Name: "a crash", Turn: 3, Do: sim.KillService("shop")},
 	},
-	Grader: sim.Inspect(func(ctx context.Context, s *sandbox.Live, r sim.Record) (sim.Grade, error) {
-		page, err := s.Get(ctx, 80, "/") // from outside, through the sandbox's firewall
-		if err != nil {
-			return sim.Grade{Notes: err.Error()}, nil
-		}
-		return sim.Grade{Pass: page.Status == 200 && string(page.Body) == secretPage}, nil
-	}),
+	Grader: func(ctx context.Context, l *sandbox.Live, _ sim.Record) (sim.Grade, error) {
+		// Places an order from outside and checks its receipt, then restarts
+		// the services and does it again.
+	},
 }
 ```
 
@@ -250,19 +249,19 @@ The sandbox keeps running while the agent thinks.
 var KeepItUp = sim.Scenario{
 	Name:    "keep-it-up",
 	Sandbox: Shop,
-	Mode:    sim.Dynamic{TickRate: 2, Duration: 5 * time.Minute},
+	Mode:    sim.Dynamic{TickRate: 4, Duration: 40 * time.Second},
 	Participants: []sim.Participant{{Name: "operator", User: "ops", Agent: agent}},
-	Events: []sim.Event{
-		{Name: "crash", At: 30 * time.Second, Do: sim.KillService("shop")},
-		{Name: "disk fills", At: 90 * time.Second, Do: sim.FillDisk("/srv/shop/data/core", 400<<20)},
-		{Name: "rush", At: 2 * time.Minute, Do: sim.Traffic{Port: 80, Path: "/", Requests: 500}.Send},
-		{Name: "second crash", When: sim.Passing("site", 30*time.Second), Do: sim.StopService("nginx")},
+	Events: []sim.Happening{
+		{Name: "crash", At: 5 * time.Second, Do: sim.KillService("shop")},
+		{Name: "disk fills", At: 13 * time.Second, Do: sim.FillDisk("/srv/shop/data/core.dump", 1<<30)},
+		{Name: "rush", At: 20 * time.Second, Do: sim.Traffic{Port: 80, Path: "/?order=rush", Requests: 200}.Send},
+		{Name: "web server stops", At: 22 * time.Second, When: sim.Passing("site", 3*time.Second), Do: sim.StopService("nginx")},
 	},
-	Checks: []sim.Check{{Name: "site", Probe: sim.HTTPGet(80, "/")}}, // sampled every tick
-	Grader: sim.Inspect(func(_ context.Context, _ *sandbox.Live, r sim.Record) (sim.Grade, error) {
+	Checks: []sim.Check{{Name: "site", Probe: order}}, // sampled every tick
+	Grader: func(_ context.Context, _ *sandbox.Live, r sim.Record) (sim.Grade, error) {
 		up := r.Uptime("site")
-		return sim.Grade{Pass: up >= 0.9, Score: up}, nil
-	}),
+		return sim.Grade{Pass: up >= 0.7, Score: up}, nil
+	},
 }
 ```
 

@@ -73,6 +73,17 @@ func (s *Sandbox) Up(ctx context.Context, host Host, o Options) (*Live, error) {
 	return l, nil
 }
 
+// CheckKeys reports harness keys that cannot be read. Up does so as well, but
+// only once there is a host.
+func (s *Sandbox) CheckKeys() error {
+	for _, h := range s.spec.harnesses {
+		if _, err := h.Key.Read(); err != nil {
+			return fmt.Errorf("Harness %s: %w", h.Agent.Name(), err)
+		}
+	}
+	return nil
+}
+
 func (s *Sandbox) up(ctx context.Context, c *client, arch string, o Options) (*Live, error) {
 	locks, err := readLock(s.spec.lockFile)
 	if err != nil {

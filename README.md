@@ -1,0 +1,119 @@
+# simulation-go
+
+A Go library that declares a Linux sandbox and runs agents in it. The name and
+the module path `example.com/simulation-go` are placeholders.
+
+You declare packages, users, files, systemd services, network rules and coding
+agents. The library sets the sandbox up as root on a throwaway VM and checks that
+the result matches. Agents work in it as ordinary users and cannot become root.
+On top of that you can play scenarios, turn by turn or while the clock runs, and
+grade them.
+
+```go
+package main
+
+import (
+	"example.com/simulation-go/cli"
+	"example.com/simulation-go/sandbox"
+)
+
+var Web = sandbox.New("ubuntu:24.04",
+	sandbox.Name("web"),
+	sandbox.Apt("nginx-light", "curl"),
+	sandbox.Group("editors"),
+	sandbox.User{Name: "ops", Groups: []string{"editors"}, Agent: true},
+	sandbox.File{Path: "/var/www/html/index.html", Content: "hello\n", Group: "editors", Mode: 0o664},
+	sandbox.Permission{User: "ops", Service: "nginx", Actions: []string{"restart"}},
+	sandbox.Network{Open: []int{80}, Allow: []sandbox.Destination{sandbox.Domain("pypi.org", 443)}},
+	sandbox.LockFile("web.lock.json"),
+)
+
+func main() { cli.Main(Web) }
+```
+
+```sh
+go run . check                                # find mistakes without running anything
+go run . up --ttl 1h                          # on a new Fly Machine, about a minute
+go run . run --as ops -- curl -s localhost
+go run . logs --network                       # everything it tried to reach
+go run . down
+```
+
+- [examples/shop](examples/shop/main.go) is a full example with two scenarios.
+- [DESIGN.md](DESIGN.md) explains the API and why it is built this way.
+- [HOSTING.md](HOSTING.md) compares Fly and boat.dev.
+- [skills/linux-sandbox](skills/linux-sandbox/SKILL.md) is a skill that lets a
+  coding agent write and run declarations.
+
+## Hosts
+
+| `--host` | What it is | Needs |
+| --- | --- | --- |
+| `fly` (default) | A new Fly Machine that destroys itself after `--ttl` | the `fly` command, signed in |
+| `ssh:user@host` | A throwaway VM of yours. Setup runs as root there | `--throwaway`, and root or passwordless sudo |
+| `lima` | A VM on a Mac, for development | `make lima` |
+
+The Go toolchain has to be installed where you run the commands, because the
+helper for the VM is compiled from this module.
+
+A declaration is never applied to the machine you run the commands on. `simbox
+list` and `simbox down --all` (`go run example.com/simulation-go/cmd/simbox`)
+touch only what this tool created.
+
+## Threat model
+
+What it protects: an evaluation from the agent it evaluates. The agent
+
+- is an ordinary user with no capabilities, no_new_privs and a system call
+  filter. A declaration that would give it root is refused, and so is a root
+  service whose program or settings it could write;
+- cannot see the helper, API keys, answers or the grader, which are outside its
+  filesystem and process namespace;
+- reaches only what `Network` declares. Its only link leads to a network stack in
+  the helper, which also answers DNS and logs every attempt;
+- is held to limits on memory, CPU, processes and disk, and is killed with
+  everything it started.
+
+Each of these is read back from the kernel before the agent starts. If one is
+missing, the run stops and says which.
+
+What it does not protect against:
+
+- **A kernel exploit.** The sandbox shares the VM's kernel. For hostile strangers'
+  code, use one VM per run and put nothing else on it.
+- **Data leaving through an allowed destination.** An allowed domain gets whatever
+  the agent sends it.
+- **Files and secrets you declare inside.** An agent that may change a service's
+  code can read whatever that service can read.
+- **Prompts and code sent to a model provider.** A harness sends what it reads.
+- **The person who declares.** `Run`, events and graders run as root in the
+  sandbox, and graders run in your own program.
+
+## Tests
+
+```sh
+make check test                                         # anywhere
+make test-lima                                          # attacks on single processes, in Lima
+SIMBOX_TEST_HOST=lima go test ./e2e ./examples/shop -p 1    # whole sandboxes
+SIMBOX_TEST_HOST=ssh:root@host go test ./e2e ./examples/shop -p 1
+```
+
+The harness tests run the real Claude Code and Codex programs against a scripted
+API and cost nothing. The host must reach the machine that runs the tests; set
+`SIMBOX_TEST_STUB` to its address.
+
+## Dependencies
+
+| Module | Why |
+| --- | --- |
+| gvisor.dev/gvisor | The user-space TCP/IP stack that network control is built on. Only its network packages are used |
+| github.com/google/go-containerregistry | Pulls base images by digest without a container runtime |
+| github.com/containerd/cgroups/v3 | Creates and reads resource limits, on cgroup v1 and v2 |
+| github.com/elastic/go-seccomp-bpf | Compiles the system call filter without cgo |
+| github.com/moby/profiles/seccomp, github.com/opencontainers/runtime-spec | Docker's maintained list of safe system calls, and its types |
+| github.com/vishvananda/netlink, netns | Creates the sandbox's network link |
+| github.com/google/jsonschema-go | Describes actions to a model |
+| golang.org/x/sys, golang.org/x/net | Linux system calls, and DNS messages |
+
+The programs in the sandbox and the `fly`, `ssh` and `limactl` commands are used
+as they are. There is no Docker and no containerd.

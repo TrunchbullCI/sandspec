@@ -24,7 +24,8 @@ func main() { cli.Main(Shop, FixTheShop, KeepItUp) }
 //go:embed app.py
 var app string
 
-// token proves that a page came from the app. The agent cannot read it.
+// token lets the grader tell a page the app made for one order from a copied
+// one.
 const token = "b5f1c3d29a7e"
 
 const site = `server {

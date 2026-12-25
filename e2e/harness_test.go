@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	sim "example.com/simulation-go"
 	"example.com/simulation-go/harness"
 	"example.com/simulation-go/sandbox"
 )
@@ -213,6 +215,33 @@ func openai(w http.ResponseWriter, body, command string) {
 		"input_tokens": 100, "input_tokens_details": object{"cached_tokens": 0}, "output_tokens": 20,
 		"output_tokens_details": object{"reasoning_tokens": 0}, "total_tokens": 120,
 	}}})
+}
+
+// A harness as the player: it repairs what an event broke, and is graded.
+func TestHarnessPlaysAScenario(t *testing.T) {
+	s := newStub(t, func(w http.ResponseWriter, _ int, body string) { openai(w, body, "echo fixed > /work/state") })
+	box := desk(sandbox.File{Path: "/work/state", Content: "fine\n", Owner: "dev"}, sandbox.Harness{
+		Agent: harness.Codex{Version: codexVersion}, User: "dev", Dir: "/work", Upstream: s.url,
+		Goal: "Write fixed into state.", Model: "gpt-stub", Timeout: 2 * time.Minute, Key: harness.KeyValue(fakeKey),
+	})
+	scenario := sim.Scenario{
+		Name: "broken-state", Sandbox: box, Mode: sim.TurnBased{MaxSteps: 1, ActionTimeout: 3 * time.Minute},
+		Participants: []sim.Participant{{Name: "dev", User: "dev", Agent: sim.Harness("codex")}},
+		Events:       []sim.Happening{{Name: "a bad edit", Do: sim.Exec("echo broken > /work/state")}},
+		Grader: func(ctx context.Context, l *sandbox.Live, _ sim.Record) (sim.Grade, error) {
+			got, err := l.ReadFile(ctx, "/work/state")
+			return sim.Grade{Pass: string(got) == "fixed\n", Notes: string(got)}, err
+		},
+	}
+	r, err := scenario.Run(t.Context(), vm(t), sim.Options{Attempts: 2}, sandbox.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range r.Attempts {
+		if h := a.Harnesses["codex"]; !a.Grade.Pass || !h.Done || h.Requests == 0 {
+			t.Errorf("attempt %d: %+v, %+v", a.Number, *a.Grade, h.Summary)
+		}
+	}
 }
 
 func TestProxyRefusesWhatAHarnessDoesNotNeed(t *testing.T) {

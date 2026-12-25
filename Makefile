@@ -1,7 +1,7 @@
 INSTANCE ?= simbox
 GO ?= go
 
-.PHONY: check test lima helper test-lima
+.PHONY: check test lima helper test-lima test-linux
 
 check:
 	$(GO) vet ./...
@@ -29,3 +29,12 @@ test-lima: helper
 	limactl copy bin/linux/box.test bin/linux/isolation.test $(INSTANCE):/tmp/
 	limactl shell --workdir /tmp $(INSTANCE) sudo /tmp/box.test -test.v
 	limactl shell --workdir /tmp $(INSTANCE) sudo /tmp/isolation.test -test.v
+
+# Runs the same tests on this machine. Only for a throwaway Linux VM.
+test-linux:
+	mkdir -p bin/linux
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags=-s -o bin/linux/simbox ./cmd/simbox
+	CGO_ENABLED=0 $(GO) test -c -o bin/linux/ ./internal/box ./isolation
+	sudo install -m 0755 bin/linux/simbox /usr/local/bin/simbox
+	sudo bin/linux/box.test -test.v
+	sudo bin/linux/isolation.test -test.v
