@@ -2,6 +2,7 @@ package wire
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -153,7 +154,9 @@ type Connection struct {
 	// These are set for requests to a proxy.
 	Method string `json:"method,omitempty"`
 	User   string `json:"user,omitempty"`
-	Rule   string `json:"rule,omitempty"` // that allowed it
+	Rule   string `json:"rule,omitempty"` // that allowed or answered it
+	// Status is set when a rule answered and nothing was forwarded.
+	Status int `json:"status,omitempty"`
 }
 
 // Proxy stands for one outside service and adds a key to its requests.
@@ -178,19 +181,26 @@ type Proxy struct {
 	Key string `json:"key,omitempty"`
 }
 
-// Rule allows or refuses requests by method and path.
+// Rule allows, refuses or answers requests by method and path.
 type Rule struct {
 	Method string `json:"method,omitempty"` // any when empty
 	// Path is plain. A * is one part of it, or everything below at the end.
 	Path     string `json:"path"`
 	Deny     bool   `json:"deny,omitempty"`
 	Requests int    `json:"requests,omitempty"` // no limit of its own when 0
+	// Status, when set, is the answer, with Body. Nothing is forwarded.
+	Status int           `json:"status,omitempty"`
+	Body   string        `json:"body,omitempty"`
+	Delay  time.Duration `json:"delay,omitempty"` // before the answer or before forwarding
 }
 
 func (r Rule) String() string {
 	s := "Allow "
 	if r.Deny {
 		s = "Deny "
+	}
+	if r.Status != 0 {
+		s = fmt.Sprintf("Reply %d ", r.Status)
 	}
 	if r.Method != "" {
 		s += r.Method + " "

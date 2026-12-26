@@ -45,6 +45,8 @@ go run . down
 - [examples/shop](examples/shop/main.go) is a full example with two scenarios.
 - [examples/pi](examples/pi/main.go) is a test environment for the coding agent
   Pi. Claude Code and Codex are declared the same way.
+- [examples/payments](examples/payments/main.go) has a made-up payment service that
+  fails for a while and recovers.
 - [DESIGN.md](DESIGN.md) explains the API and why it is built this way.
 - [HOSTING.md](HOSTING.md) compares Fly and boat.dev.
 - [skills/linux-sandbox](skills/linux-sandbox/SKILL.md) is a skill that lets a
@@ -93,6 +95,20 @@ sandbox.Proxy{
 
 A request is forwarded if a rule allows it, no rule denies it, and there is room in
 the limit of every rule that allows it. The order of rules does not matter.
+
+`sandbox.Reply` answers a request itself, for a service that you make up or for
+failures of a real one. This one is busy for four requests and then recovers:
+
+```go
+sim.ChangeProxy("payments",
+	sandbox.Reply("POST /charges/*", 503, `{"error":"busy"}`).Max(4).Delay(time.Second),
+	sandbox.Reply("POST /charges/*", 201, `{"status":"paid"}`), // or Allow, for a real service
+)
+```
+
+`Deny` goes before `Reply`, and `Reply` before `Allow`. Of several `Reply` rules the first
+one answers. `Delay` works on `Allow` too. A proxy whose rules answer everything needs
+no `Upstream`. [examples/payments](examples/payments/main.go) is a scenario with this.
 
 - Commands that run as `ops`, and services with `User: "ops"`, have `GITHUB_URL` and
   `GITHUB_TOKEN`. The same variables are in `/run/proxy/ops.env`, which only `ops`

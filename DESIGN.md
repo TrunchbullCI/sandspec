@@ -178,6 +178,12 @@ defeated by a line above it. `Deny` ignores case, because some servers do. The p
 is sent on in exactly the form that was checked, and headers that make some servers
 read another method or path are removed.
 
+A third kind of rule, `Reply`, answers by itself, with an optional delay. The helper
+does this, so nothing of the author's runs on the VM and it needs no connection to
+the author's program. A `Reply` with a `Max` steps aside when it is used up, so a failure
+can end without an event. Replies do not count towards `MaxRequests` and are marked in
+the connection log, which a grader can use to see what a program really sent.
+
 A harness starts with rules for the requests it needs, and `Harness.Rules` adds to
 them. A `Deny` that would leave it without a model is a mistake that `check` reports.
 A scenario may still do that during a run, with `sim.ChangeProxy`.

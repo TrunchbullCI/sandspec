@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"example.com/simulation-go/internal/wire"
 )
@@ -297,6 +298,81 @@ func TestLimitsHoldForRequestsAtOnce(t *testing.T) {
 	wg.Wait()
 	if n := len(f.reached()); n != 7 || f.Used() != 7 {
 		t.Errorf("%d requests passed a limit of 7, %d counted", n, f.Used())
+	}
+}
+
+func TestReplies(t *testing.T) {
+	f := start(t, wire.Proxy{Models: []string{"small"}}, "/pay/*", "!/pay/admin")
+	reply := func(pattern string, status, limit int, body string, delay time.Duration) wire.Rule {
+		r := rule(t, pattern)
+		r.Status, r.Requests, r.Body, r.Delay = status, limit, body, delay
+		return r
+	}
+	rules := append([]wire.Rule{reply("/pay/*", 503, 2, `{"error":"busy"}`, 0), reply("GET /none", 204, 0, "", 0)}, f.Rules...)
+	f.SetRules(rules)
+	const body = `{"model":"small"}`
+	for i, want := range []struct {
+		target, text string
+		code         int
+	}{
+		{"/pay/admin", "refused by Deny /pay/admin", 403},
+		{"/pay/1", `{"error":"busy"}`, 503},
+		{"/pay/1", `{"error":"busy"}`, 503},
+		{"/pay/1", "ok", 200},
+		{"/none", "no rule allows it", 403},
+	} {
+		if code, text := f.send("POST", want.target, body); code != want.code || text != want.text {
+			t.Errorf("%d: %s gave %d %q", i, want.target, code, text)
+		}
+	}
+	if code, text := f.send("GET", "/none", ""); code != 204 || text != "" {
+		t.Errorf("gave %d %q", code, text)
+	}
+	if len(f.reached()) != 1 || f.Used() != 1 {
+		t.Errorf("%d requests reached the service, %d counted", len(f.reached()), f.Used())
+	}
+	if l := f.log[1]; l.Status != 503 || l.Rule != "Reply 503 /pay/*" {
+		t.Errorf("the log has %+v", l)
+	}
+	// A reply that runs out must not let another model through.
+	f.SetRules(rules)
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() { f.send("POST", "/pay/1", `{"model":"large"}`) })
+	}
+	wg.Wait()
+	if n := len(f.reached()); n != 1 {
+		t.Errorf("%d requests reached the service", n)
+	}
+	// Only a token opens it.
+	if code, _ := f.send("GET", "/none", "", "X-None: 1"); code != 401 {
+		t.Errorf("a stranger got %d", code)
+	}
+}
+
+func TestDelay(t *testing.T) {
+	slow := func(r wire.Rule, d time.Duration) wire.Rule { r.Delay = d; return r }
+	f := start(t, wire.Proxy{}, "/a")
+	f.SetRules([]wire.Rule{slow(rule(t, "/a"), 300*time.Millisecond)})
+	began := time.Now()
+	if code, _ := f.send("GET", "/a", ""); code != 200 || time.Since(began) < 300*time.Millisecond {
+		t.Errorf("gave %d after %s", code, time.Since(began))
+	}
+	// A change of the rules ends the wait.
+	f.SetRules([]wire.Rule{slow(rule(t, "/a"), time.Hour)})
+	done := make(chan int, 1)
+	go func() {
+		code, _ := f.send("GET", "/a", "")
+		done <- code
+	}()
+	for waiting := 0; waiting == 0; time.Sleep(time.Millisecond) {
+		f.Proxy.mu.Lock()
+		waiting = len(f.live)
+		f.Proxy.mu.Unlock()
+	}
+	f.SetRules(nil)
+	if code := <-done; code != 502 {
+		t.Errorf("gave %d", code)
 	}
 }
 

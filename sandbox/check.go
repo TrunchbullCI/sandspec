@@ -517,17 +517,19 @@ func (c *checker) checkProxies() {
 			c.fail("%s: the name is used twice", what)
 		}
 		taken[p.Name] = true
-		c.add(what, checkUpstream(p.Upstream))
+		if p.Upstream != "" {
+			c.add(what, checkUpstream(p.Upstream))
+		}
 		if len(p.Users) == 0 {
 			c.fail("%s: list the Users who may use it", what)
 		}
 		for _, u := range p.Users {
 			c.user(what, u)
 		}
-		if _, err := wireRules(p.Rules); err != nil {
+		if _, err := p.check(p.Rules); err != nil {
 			c.add(what, err)
 		} else if !slices.ContainsFunc(p.Rules, func(r ProxyRule) bool { return !r.deny }) {
-			c.fail("%s: Rules allow nothing; add one such as sandbox.Allow(\"GET /*\")", what)
+			c.fail("%s: Rules allow or answer nothing; add one such as sandbox.Allow(\"GET /*\")", what)
 		}
 		if p.MaxRequests < 0 {
 			c.fail("%s: MaxRequests must not be negative", what)

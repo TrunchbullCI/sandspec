@@ -4,8 +4,10 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +50,13 @@ type call struct {
 	token, method string
 	parts         []string
 	cancel        context.CancelFunc
+	answered      bool // by a rule, and not forwarded
+}
+
+// decision is what the rules say about a request.
+type decision struct {
+	rules  []int // that apply, all Allow or a single Reply
+	reason string
 }
 
 // New returns a proxy that refuses everyone until Grant.
@@ -57,7 +66,7 @@ func New(p wire.Proxy, log func(wire.Connection)) (*Proxy, error) {
 		return nil, err
 	}
 	x := &Proxy{
-		Proxy: p, log: log, host: upstream.Host + strings.TrimSuffix(upstream.Path, "/"),
+		Proxy: p, log: log, host: cmp.Or(upstream.Host+strings.TrimSuffix(upstream.Path, "/"), p.Name),
 		bodies: make(chan struct{}, atOnce), tokens: map[string]string{}, live: map[*call]bool{},
 	}
 	x.SetRules(p.Rules)
@@ -118,7 +127,7 @@ func (x *Proxy) SetRules(rules []wire.Rule) {
 	defer x.mu.Unlock()
 	x.rules, x.counts = rules, make([]int, len(rules))
 	for c := range x.live {
-		if allowed, _ := x.match(c.method, c.parts); allowed == nil {
+		if d := x.match(c.method, c.parts); d.rules == nil || (x.rules[d.rules[0]].Status != 0) != c.answered {
 			c.cancel()
 		}
 	}
@@ -152,52 +161,67 @@ func (x *Proxy) caller(r *http.Request) (token, user string, ok bool) {
 	return "", "", false
 }
 
-// match returns the rules that allow a request, or why it is refused. The
-// lock is held.
-func (x *Proxy) match(method string, parts []string) (allowed []int, reason string) {
+// match applies the rules: Deny first, then Reply, then Allow. A Reply that is
+// used up no longer counts. The lock is held.
+func (x *Proxy) match(method string, parts []string) decision {
+	var allowed []int
+	reply := -1
 	for i, r := range x.rules {
-		if !Matches(r, method, parts) {
-			continue
+		switch {
+		case !Matches(r, method, parts):
+		case r.Deny:
+			return decision{reason: "refused by " + r.String()}
+		case r.Status == 0:
+			allowed = append(allowed, i)
+		case reply < 0 && (r.Requests == 0 || x.counts[i] < r.Requests):
+			reply = i
 		}
-		if r.Deny {
-			return nil, "refused by " + r.String()
-		}
-		allowed = append(allowed, i)
+	}
+	if reply >= 0 {
+		return decision{rules: []int{reply}}
 	}
 	if allowed == nil {
-		return nil, "no rule allows it"
+		return decision{reason: "no rule allows it"}
 	}
-	return allowed, ""
+	return decision{rules: allowed}
 }
 
-// admit decides on a request and, with count, takes it off the limits. rule
-// is the one that decided.
-func (x *Proxy) admit(c *call, count bool) (rule, reason string) {
+// admit decides on a request and takes it off the limits, unless it would be
+// forwarded and its model is not checked yet. The rule is the one that
+// decided, with the longest delay of all that apply.
+func (x *Proxy) admit(c *call, checked bool) (rule wire.Rule, admitted bool, reason string) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if _, ok := x.tokens[c.token]; !ok {
-		return "", "its token has ended"
+		return rule, false, "its token has ended"
 	}
-	allowed, reason := x.match(c.method, c.parts)
-	if allowed == nil {
-		return "", reason
+	d := x.match(c.method, c.parts)
+	if d.rules == nil {
+		return rule, false, d.reason
 	}
-	for _, i := range allowed {
-		if r := x.rules[i]; r.Requests > 0 && x.counts[i] >= r.Requests {
-			return "", fmt.Sprintf("the limit of %s is used up", r)
+	rule = x.rules[d.rules[0]]
+	c.answered = rule.Status != 0
+	for _, i := range d.rules {
+		r := x.rules[i]
+		if r.Requests > 0 && x.counts[i] >= r.Requests {
+			return rule, false, fmt.Sprintf("the limit of %s is used up", r)
 		}
+		rule.Delay = max(rule.Delay, r.Delay)
 	}
-	if x.used >= x.Requests {
-		return "", fmt.Sprintf("the request limit of %d is used up", x.Requests)
+	if !c.answered && x.used >= x.Requests {
+		return rule, false, fmt.Sprintf("the request limit of %d is used up", x.Requests)
 	}
-	if count {
-		for _, i := range allowed {
-			x.counts[i]++
-		}
+	if !c.answered && !checked {
+		return rule, false, ""
+	}
+	for _, i := range d.rules {
+		x.counts[i]++
+	}
+	if !c.answered {
 		x.used++
-		x.live[c] = true
 	}
-	return x.rules[allowed[0]].String(), ""
+	x.live[c] = true
+	return rule, true, ""
 }
 
 func (x *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -229,31 +253,51 @@ func (x *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	r = r.WithContext(ctx)
 	c := &call{token: token, method: r.Method, parts: parts, cancel: cancel}
-	if _, reason := x.admit(c, false); reason != "" {
-		refuse(http.StatusForbidden, reason)
-		return
-	}
-	if len(x.Models) > 0 && (r.ContentLength != 0 || r.Method != "GET" && r.Method != "HEAD") {
+	checked := len(x.Models) == 0 || r.ContentLength == 0 && (r.Method == "GET" || r.Method == "HEAD")
+	rule, admitted, reason := x.admit(c, checked)
+	if reason == "" && !admitted {
 		release, err := x.checkModel(r)
 		defer release()
 		if err != nil {
 			refuse(http.StatusForbidden, err.Error())
 			return
 		}
+		rule, _, reason = x.admit(c, true)
 	}
-	rule, reason := x.admit(c, true)
 	if reason != "" {
 		refuse(http.StatusForbidden, reason)
 		return
 	}
-	defer func() {
-		x.mu.Lock()
-		defer x.mu.Unlock()
-		delete(x.live, c)
-	}()
-	line.Allowed, line.Rule = true, rule
+	defer x.finish(c)
+	line.Allowed, line.Rule, line.Status = true, rule.String(), rule.Status
 	x.log(line)
+	select {
+	case <-time.After(rule.Delay):
+	case <-ctx.Done():
+		http.Error(w, "the rules changed", http.StatusBadGateway)
+		return
+	}
+	if c.answered {
+		answer(w, rule)
+		return
+	}
 	x.forward.ServeHTTP(w, r)
+}
+
+func (x *Proxy) finish(c *call) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	delete(x.live, c)
+}
+
+func answer(w http.ResponseWriter, r wire.Rule) {
+	kind := "text/plain; charset=utf-8"
+	if json.Valid([]byte(r.Body)) {
+		kind = "application/json"
+	}
+	w.Header().Set("Content-Type", kind)
+	w.WriteHeader(r.Status)
+	_, _ = io.WriteString(w, r.Body) // refused for a status without a body
 }
 
 // checkModel reads the request and puts it back. It has to be called before

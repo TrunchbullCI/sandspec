@@ -93,6 +93,9 @@ Things that go wrong most often:
   sandbox a proxy named `github` is `$GITHUB_URL` with `$GITHUB_TOKEN`; tell the agent
   so in `Context`. To take the service away during a scenario use
   `sim.ChangeProxy("github")`.
+- **For an API that does not exist, or one that has to fail, use `sandbox.Reply`** in a
+  `Proxy`: a status, a body, and if needed `.Delay(d)` and `.Max(n)`. Switch it with
+  `sim.ChangeProxy`. See `examples/payments` in the checkout.
 - **A scheduled job is two items with one name:** a `Timer` and a `Service` with
   `Type: "oneshot"` and `Disabled: true`. A `Permission` to start it lets the agent
   try its repair. Grade by running the job again on new data.

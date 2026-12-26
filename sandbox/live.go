@@ -429,11 +429,16 @@ func (l *Live) SetProxyRules(ctx context.Context, name string, rules ...ProxyRul
 			return l.client.post(ctx, "/proxy", wire.ProxyRules{Name: name, Rules: all})
 		}
 	}
-	all, err := wireRules(rules)
-	if err != nil {
-		return err
+	for _, p := range l.sandbox.spec.proxies {
+		if p.Name == name {
+			all, err := p.check(rules)
+			if err != nil {
+				return err
+			}
+			return l.client.post(ctx, "/proxy", wire.ProxyRules{Name: name, Rules: all})
+		}
 	}
-	return l.client.post(ctx, "/proxy", wire.ProxyRules{Name: name, Rules: all})
+	return fmt.Errorf("the declaration has no proxy or harness %q", name)
 }
 
 // Cut takes the sandbox off the network, in both directions. Harnesses and
@@ -455,7 +460,9 @@ type Connection struct{ wire.Connection }
 
 func (c Connection) String() string {
 	verdict := "refused"
-	if c.Allowed {
+	if c.Status != 0 {
+		verdict = "replied"
+	} else if c.Allowed {
 		verdict = "allowed"
 	}
 	to := c.Address

@@ -299,10 +299,12 @@ func (h Harness) add(s *spec) { s.harnesses = append(s.harnesses, h) }
 // file /run/proxy/USER.env. A program sends the token where the service expects
 // a key, or as "Authorization: Bearer TOKEN". Nobody else gets in.
 type Proxy struct {
-	Name     string // lowercase letters, digits and -
-	Upstream string // such as "https://api.github.com"
+	Name string // lowercase letters, digits and -
+	// Upstream is the service's address, such as "https://api.github.com".
+	// Leave it out if the Rules answer everything themselves.
+	Upstream string
 	Users    []string
-	// Rules say which requests are forwarded.
+	// Rules say which requests are forwarded or answered.
 	Rules []ProxyRule
 	// Header carries Prefix and the key. The default is "Authorization" with
 	// "Bearer ".
@@ -315,14 +317,19 @@ type Proxy struct {
 
 func (p Proxy) add(s *spec) { s.proxies = append(s.proxies, p) }
 
-// ProxyRule is made by [Allow] or [Deny].
+// ProxyRule is made by [Allow], [Deny] or [Reply].
 //
 // A request is forwarded if a rule allows it, no rule denies it, and there is
-// room in the limit of every rule that allows it. The order does not matter.
-// Only the method and the path are looked at.
+// room in the limit of every rule that allows it. Deny goes before Reply, and
+// Reply before Allow, wherever they are in the list. Of several Reply rules the
+// first one answers. Only the method and the path are looked at.
 type ProxyRule struct {
 	pattern string
 	deny    bool
+	reply   bool
+	status  int
+	body    string
+	delay   time.Duration
 	max     *int
 }
 
@@ -336,5 +343,17 @@ func Allow(request string) ProxyRule { return ProxyRule{pattern: request} }
 // as [Allow] and ignores case.
 func Deny(request string) ProxyRule { return ProxyRule{pattern: request, deny: true} }
 
-// Max forwards at most that many requests by this rule.
+// Reply answers requests itself, with a status such as 503 and a body. Nothing
+// is forwarded, and it does not count towards MaxRequests. It is for services
+// that you make up, and for failures of real ones.
+func Reply(request string, status int, body string) ProxyRule {
+	return ProxyRule{pattern: request, reply: true, status: status, body: body}
+}
+
+// Delay waits before a request is answered or forwarded.
+func (r ProxyRule) Delay(d time.Duration) ProxyRule { r.delay = d; return r }
+
+// Max uses the rule for at most that many requests. After that Allow refuses,
+// and Reply leaves the request to the other rules, so that a failure can end by
+// itself.
 func (r ProxyRule) Max(requests int) ProxyRule { r.max = &requests; return r }

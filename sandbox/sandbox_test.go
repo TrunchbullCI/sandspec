@@ -77,13 +77,16 @@ func TestCheckFindsMistakes(t *testing.T) {
 		"model that changes":     {base(coder(func(h *Harness) { h.Agent, h.Model = harness.ClaudeCode{Version: "2.1.358"}, "opus" })), "changes over time"},
 		"harness cut off from its model": {base(coder(func(h *Harness) { h.Model, h.Rules = "m", []ProxyRule{Deny("/v1/*")} })),
 			"Deny /v1/* refuses POST /v1/responses"},
-		"proxy without rules":       {base(proxied(func(p *Proxy) { p.Rules = nil })), "Rules allow nothing"},
-		"proxy that only denies":    {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Deny("/a")} })), "Rules allow nothing"},
+		"proxy without rules":       {base(proxied(func(p *Proxy) { p.Rules = nil })), "Rules allow or answer nothing"},
+		"proxy that only denies":    {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Deny("/a")} })), "Rules allow or answer nothing"},
 		"proxy, bad rule":           {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Allow("get /a")} })), "is not a rule"},
 		"proxy, dots in a rule":     {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Allow("/a/../b")} })), "is not a rule"},
 		"proxy, half a wildcard":    {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Allow("/a*")} })), "whole part"},
-		"proxy, limit on Deny":      {base(proxied(func(p *Proxy) { p.Rules = append(p.Rules, Deny("/a").Max(2)) })), "Max is for Allow"},
+		"proxy, limit on Deny":      {base(proxied(func(p *Proxy) { p.Rules = append(p.Rules, Deny("/a").Max(2)) })), "Max is for Allow and Reply"},
 		"proxy, limit of nothing":   {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Allow("/a").Max(0)} })), "at least 1"},
+		"reply without a status":    {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Reply("/a", 0, "")} })), "not a status"},
+		"delay on Deny":             {base(proxied(func(p *Proxy) { p.Rules = append(p.Rules, Deny("/a").Delay(1)) })), "Delay is for Allow and Reply"},
+		"allow without upstream":    {base(proxied(func(p *Proxy) { p.Upstream = "" })), "Allow needs an Upstream"},
 		"proxy, bad upstream":       {base(proxied(func(p *Proxy) { p.Upstream = "api.example.com" })), "is not a web address"},
 		"proxy for nobody":          {base(proxied(func(p *Proxy) { p.Users = nil })), "list the Users"},
 		"proxy for a stranger":      {base(proxied(func(p *Proxy) { p.Users = []string{"eve"} })), `there is no user "eve"`},
@@ -225,6 +228,16 @@ func TestWithLeavesTheOriginalAlone(t *testing.T) {
 	b := a.With(Env{"A": "2"}, File{Path: "/srv/x"})
 	if a.spec.env["A"] != "1" || len(a.spec.files) != 0 || b.spec.env["A"] != "2" || !reflect.DeepEqual(a.spec.users, b.spec.users) {
 		t.Fatal("With changed the sandbox it was called on")
+	}
+}
+
+func TestReplyNeedsNoUpstream(t *testing.T) {
+	s := base(proxied(func(p *Proxy) {
+		p.Upstream, p.Rules = "", []ProxyRule{Reply("GET /now", 200, "noon").Delay(time.Second).Max(2)}
+	}))
+	want := []wire.Rule{{Method: "GET", Path: "/now", Status: 200, Body: "noon", Delay: time.Second, Requests: 2}}
+	if got := compiled(t, s, nil).Proxies[0].Rules; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v", got)
 	}
 }
 

@@ -219,6 +219,25 @@ func TestProxy(t *testing.T) {
 		}
 	}
 
+	// An event can break a service, slow it down and repair it.
+	weather := `curl -s -w ' %{http_code}' -H "X-Api-Key: $WEATHER_TOKEN" $WEATHER_URL/now`
+	reached := len(s.all())
+	if err := l.SetProxyRules(t.Context(), "weather", sandbox.Reply("GET /now", 500, "storm").Max(1), sandbox.Allow("GET /now").Delay(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got := asUser(t, l, "eve", weather); got != "storm 500" || len(s.all()) != reached {
+		t.Errorf("during the failure eve got %q", got)
+	}
+	began := time.Now()
+	if got := asUser(t, l, "eve", weather); got != "ok 200" || time.Since(began) < time.Second || len(s.all()) != reached+1 {
+		t.Errorf("after the failure eve got %q in %s", got, time.Since(began))
+	}
+	if seen, err := l.Connections(t.Context()); err != nil || !slices.ContainsFunc(seen, func(c sandbox.Connection) bool {
+		return strings.HasSuffix(c.String(), "replied proxy GET "+host+"/now by eve (Reply 500 GET /now)")
+	}) {
+		t.Errorf("the log does not show the reply: %v, %v", seen, err)
+	}
+
 	// An event can take a service away. A reset brings it back, with new tokens.
 	if err := l.SetProxyRules(t.Context(), "weather"); err != nil {
 		t.Fatal(err)

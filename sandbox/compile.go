@@ -624,16 +624,31 @@ func (h Harness) access(more []ProxyRule) (harness.Provider, []wire.Rule, error)
 	return to, all, err
 }
 
+// check finds mistakes in the rules of a proxy.
+func (p Proxy) check(rules []ProxyRule) ([]wire.Rule, error) {
+	all, err := wireRules(rules)
+	if p.Upstream == "" && slices.ContainsFunc(all, func(r wire.Rule) bool { return !r.Deny && r.Status == 0 }) {
+		err = errors.Join(err, errors.New("Allow needs an Upstream to forward to"))
+	}
+	return all, err
+}
+
 func wireRules(rules []ProxyRule) ([]wire.Rule, error) {
 	var all []wire.Rule
 	var errs []error
 	for _, r := range rules {
 		w, err := proxy.Parse(r.pattern)
-		w.Deny = r.deny
+		w.Deny, w.Status, w.Body, w.Delay = r.deny, r.status, r.body, r.delay
+		if r.reply && (r.status < 200 || r.status > 599) {
+			err = errors.Join(err, fmt.Errorf("Reply %s: %d is not a status from 200 to 599", w.Path, r.status))
+		}
+		if r.delay < 0 || r.deny && r.delay != 0 {
+			err = errors.Join(err, fmt.Errorf("%s: Delay is for Allow and Reply, and not negative", w))
+		}
 		if r.max != nil {
 			w.Requests = *r.max
 			if r.deny || *r.max < 1 {
-				err = errors.Join(err, fmt.Errorf("%s: Max is for Allow and at least 1", w))
+				err = errors.Join(err, fmt.Errorf("%s: Max is for Allow and Reply, and at least 1", w))
 			}
 		}
 		all, errs = append(all, w), append(errs, err)
@@ -651,7 +666,7 @@ func (s *spec) access(user string) []string {
 
 func (s *spec) addProxies(p *wire.Plan) error {
 	for i, x := range s.proxies {
-		rules, err := wireRules(x.Rules)
+		rules, err := x.check(x.Rules)
 		if err != nil {
 			return fmt.Errorf("Proxy %s: %w", x.Name, err)
 		}
