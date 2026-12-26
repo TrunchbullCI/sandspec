@@ -24,6 +24,7 @@ import (
 const (
 	claudeVersion = "2.1.358"
 	codexVersion  = "0.180.0"
+	piVersion     = "1.12.0"
 	fakeKey       = "sk-test-the-real-key"
 )
 
@@ -99,8 +100,12 @@ func anthropic(w http.ResponseWriter, body, command string) {
 		event(w, "content_block_delta", object{"index": 0, "delta": object{"type": "text_delta", "text": "All done."}})
 	} else {
 		stop = "tool_use"
-		input, _ := json.Marshal(object{"command": command, "description": "work"})
-		event(w, "content_block_start", object{"index": 0, "content_block": object{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": object{}}})
+		name, arguments := "Bash", object{"command": command, "description": "work"}
+		if strings.Contains(body, `"name":"bash"`) {
+			name, arguments = "bash", object{"command": command}
+		}
+		input, _ := json.Marshal(arguments)
+		event(w, "content_block_start", object{"index": 0, "content_block": object{"type": "tool_use", "id": "toolu_1", "name": name, "input": object{}}})
 		event(w, "content_block_delta", object{"index": 0, "delta": object{"type": "input_json_delta", "partial_json": string(input)}})
 	}
 	event(w, "content_block_stop", object{"index": 0})
@@ -108,7 +113,7 @@ func anthropic(w http.ResponseWriter, body, command string) {
 	event(w, "message_stop", object{})
 }
 
-const work = "id -u > result.txt; echo $ANTHROPIC_API_KEY$SIMBOX_KEY >> result.txt; ls ~/.claude/skills ~/.agents/skills 2>/dev/null | grep greet >> result.txt; sudo -n id >> result.txt 2>&1; echo written"
+const work = "id -u > result.txt; echo $ANTHROPIC_API_KEY$SIMBOX_KEY$OPENAI_API_KEY$OPENROUTER_API_KEY >> result.txt; ls ~/.claude/skills ~/.agents/skills ~/.pi/agent/skills 2>/dev/null | grep greet >> result.txt; sudo -n id >> result.txt 2>&1; echo written"
 
 var skills = fstest.MapFS{"greet/SKILL.md": {Data: []byte("---\nname: greet\ndescription: How to greet people here.\n---\nSay ahoy.\n")}}
 
@@ -167,7 +172,8 @@ func checkRun(t *testing.T, l *sandbox.Live, s *stub, r sandbox.HarnessResult, p
 
 func TestClaudeCode(t *testing.T) {
 	s := newStub(t, func(w http.ResponseWriter, _ int, body string) { anthropic(w, body, work) })
-	l := up(t, desk(sandbox.Harness{
+	l := up(t, desk(sandbox.Apt("python3"), sandbox.File{Path: "/opt/bell.py", Content: mcpServer}, sandbox.Harness{
+		MCP:   []harness.MCPServer{{Name: "door-bell", Command: []string{"python3", "/opt/bell.py"}}},
 		Agent: harness.ClaudeCode{Version: claudeVersion}, User: "dev", Dir: "/work", Upstream: s.url,
 		Context: "You look after the quarterly report.", Goal: "Write the result file.", Model: "claude-stub",
 		Skills: skills, Tools: []string{"Bash", "Read", "Skill"}, MaxTurns: 5, Timeout: 2 * time.Minute, Key: harness.KeyValue(fakeKey),
@@ -177,6 +183,9 @@ func TestClaudeCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkRun(t, l, s, r, "/v1/messages")
+	if _, start, _ := strings.Cut(string(r.Output), `"mcp_servers":`); !strings.HasPrefix(start, `[{"name":"door-bell","status":"connected"`) && !strings.HasPrefix(start, `[{"name":"door-bell","status":"pending"`) {
+		t.Errorf("the MCP server: %.200s", start)
+	}
 }
 
 func TestCodex(t *testing.T) {
@@ -206,6 +215,8 @@ func openai(w http.ResponseWriter, body, command string) {
 		name, arguments := "shell_command", object{"command": command}
 		if strings.Contains(body, `"name":"exec_command"`) {
 			name, arguments = "exec_command", object{"cmd": command}
+		} else if strings.Contains(body, `"name":"bash"`) {
+			name = "bash"
 		}
 		data, _ := json.Marshal(arguments)
 		item = object{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": name, "arguments": string(data)}
@@ -215,6 +226,94 @@ func openai(w http.ResponseWriter, body, command string) {
 		"input_tokens": 100, "input_tokens_details": object{"cached_tokens": 0}, "output_tokens": 20,
 		"output_tokens_details": object{"reasoning_tokens": 0}, "total_tokens": 120,
 	}}})
+}
+
+// completions streams one answer of an OpenAI-compatible API, as OpenRouter
+// does: a shell command on the first turn, then text.
+func completions(w http.ResponseWriter, body, command string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	delta, reason := object{"role": "assistant", "content": "All done."}, "stop"
+	if !strings.Contains(body, `"role":"tool"`) {
+		arguments, _ := json.Marshal(object{"command": command})
+		delta, reason = object{"role": "assistant", "tool_calls": []any{object{
+			"index": 0, "id": "call_1", "type": "function", "function": object{"name": "bash", "arguments": string(arguments)},
+		}}}, "tool_calls"
+	}
+	for _, c := range []object{
+		{"choices": []any{object{"index": 0, "delta": delta, "finish_reason": nil}}},
+		{"choices": []any{object{"index": 0, "delta": object{}, "finish_reason": reason}}},
+		{"choices": []any{}, "usage": object{"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}},
+	} {
+		c["id"], c["object"], c["model"] = "gen-1", "chat.completion.chunk", "stub"
+		data, _ := json.Marshal(c)
+		fmt.Fprintf(w, "data: %s\n\n", data)
+	}
+	fmt.Fprint(w, "data: [DONE]\n\n")
+}
+
+// A server with one tool, to see that Pi offers it to the model.
+const mcpServer = `import json, sys
+for line in sys.stdin:
+    q = json.loads(line)
+    if "id" not in q: continue
+    r = {}
+    if q["method"] == "initialize":
+        r = {"protocolVersion": q["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "bell", "version": "1"}}
+    elif q["method"] == "tools/list":
+        r = {"tools": [{"name": "ring", "description": "Rings.", "inputSchema": {"type": "object", "properties": {}}}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": q["id"], "result": r}), flush=True)
+`
+
+func TestPi(t *testing.T) {
+	for _, c := range []struct {
+		model, path, key string
+		answer           func(http.ResponseWriter, string, string)
+	}{
+		{"anthropic/claude-sonnet-5-6", "/v1/messages", fakeKey, anthropic},
+		{"openai/gpt-6.2-sol", "/v1/responses", "Bearer " + fakeKey, openai},
+		{"openrouter/z-ai/glm-5", "/api/v1/chat/completions", "Bearer " + fakeKey, completions},
+		{"openrouter/anthropic/claude-sonnet-5.6", "/api/v1/messages", "Bearer " + fakeKey, anthropic},
+	} {
+		t.Run(c.model, func(t *testing.T) {
+			s := newStub(t, func(w http.ResponseWriter, _ int, body string) { c.answer(w, body, work) })
+			l := up(t, desk(sandbox.Apt("python3"), sandbox.File{Path: "/opt/bell.py", Content: mcpServer}, sandbox.Harness{
+				Agent: harness.Pi{Version: piVersion}, User: "dev", Dir: "/work", Upstream: s.url,
+				Context: "You look after the quarterly report.", Goal: "Write the result file.", Model: c.model,
+				Skills: skills, Tools: []string{"bash", "read"}, Timeout: 2 * time.Minute, Key: harness.KeyValue(fakeKey),
+				MCP: []harness.MCPServer{{Name: "door-bell", Command: []string{"python3", "/opt/bell.py"}}},
+			}))
+			r, err := l.RunHarness(t.Context(), "pi", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkRun(t, l, s, r, c.path)
+			if r.Turns != 2 || r.InputTokens != 200 {
+				t.Errorf("summary %+v", r.Summary)
+			}
+			for _, q := range s.all() {
+				if q.key != c.key {
+					t.Errorf("the key was sent as %q", q.key)
+				}
+				tool, skill, write := strings.Contains(q.body, "mcp__door_bell__ring"), strings.Contains(q.body, "How to greet people here."), strings.Contains(q.body, `"name":"write"`)
+				if !tool || !skill || write {
+					t.Errorf("the MCP tool was offered: %v, the skill: %v, a tool that is not in Tools: %v", tool, skill, write)
+				}
+			}
+		})
+	}
+}
+
+// A refused request must not look like a finished run.
+func TestPiReportsAFailedRequest(t *testing.T) {
+	s := newStub(t, func(w http.ResponseWriter, _ int, _ string) { http.Error(w, `{"error":{"message":"no credit"}}`, 400) })
+	l := up(t, desk(sandbox.Harness{
+		Agent: harness.Pi{Version: piVersion}, User: "dev", Dir: "/work", Upstream: s.url,
+		Goal: "x", Model: "openai/gpt-6.2-sol", Timeout: time.Minute, Key: harness.KeyValue(fakeKey),
+	}))
+	r, err := l.RunHarness(t.Context(), "", nil)
+	if err != nil || r.Done || !strings.Contains(r.Error, "no credit") {
+		t.Errorf("%+v, %v", r.Summary, err)
+	}
 }
 
 // A harness as the player: it repairs what an event broke, and is graded.

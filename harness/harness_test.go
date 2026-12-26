@@ -46,6 +46,65 @@ func TestConfigure(t *testing.T) {
 	}
 }
 
+func TestPiProviders(t *testing.T) {
+	j := job
+	j.Tools = []string{"bash", "read"}
+	for model, want := range map[string][3]string{
+		"anthropic/claude-sonnet-5-6":            {`{"providers":{"anthropic":{"baseUrl":"http://10.77.0.1:8100"}}}`, "https://api.anthropic.com", "ANTHROPIC_API_KEY"},
+		"openai/gpt-6.2-sol:high":                {`{"providers":{"openai":{"baseUrl":"http://10.77.0.1:8100/v1"}}}`, "https://api.openai.com", "OPENAI_API_KEY"},
+		"openrouter/z-ai/glm-5":                  {`{"providers":{"openrouter":{"baseUrl":"http://10.77.0.1:8100/api/v1"}}}`, "https://openrouter.ai", "OPENROUTER_API_KEY"},
+		"openrouter/anthropic/claude-sonnet-5.6": {`{"providers":{"openrouter":{"baseUrl":"http://10.77.0.1:8100/api"}}}`, "https://openrouter.ai", "OPENROUTER_API_KEY"},
+	} {
+		j.Model = model
+		c, err := Pi{Version: "1.12.0"}.Configure(j)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := Pi{}.Provider(model)
+		if err != nil || p.Upstream != want[1] || string(c.Files[0].Data) != want[0] || c.Env[want[2]] != Placeholder {
+			t.Errorf("%s: %+v, %s, %v, %v", model, p, c.Files[0].Data, c.Env, err)
+		}
+		if got := strings.Join(c.Args, " "); got != "/opt/x --mode json --no-session --model "+model+" --tools bash,read,mcp__docs__*" {
+			t.Errorf("%s: %s", model, got)
+		}
+		if got := paths(c); got != "/home/ops/.pi/agent/models.json /home/ops/.pi/agent/mcp.json /home/ops/.pi/agent/AGENTS.md /home/ops/.pi/agent/skills/deploy/SKILL.md" {
+			t.Errorf("Pi files: %s", got)
+		}
+	}
+	for _, model := range []string{"", "claude-sonnet-5-6", "openai/", "mistral/x"} {
+		if _, err := (Pi{}).Provider(model); err == nil {
+			t.Errorf("the model %q was accepted", model)
+		}
+	}
+	j.Model, j.MaxTurns = "openai/x", 3
+	if _, err := (Pi{}).Configure(j); err == nil {
+		t.Error("a turn limit was accepted")
+	}
+}
+
+func TestPiSummary(t *testing.T) {
+	const work = `{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall"}],"stopReason":"toolUse","usage":{"input":10,"output":2,"cacheRead":5,"cacheWrite":3,"cost":{"total":0.1}}}}
+`
+	const last = `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop","usage":{"input":1,"output":1,"cost":{"total":0.2}}}}
+`
+	const settled = `{"type":"agent_settled","aborted":false}
+`
+	s := Pi{}.Summary([]byte(`{"type":"message_end","message":{"role":"user","content":"fix it"}}` + "\n" + work + last + settled))
+	if !s.Done || s.Text != "done" || s.Error != "" || s.Turns != 2 || s.InputTokens != 19 || s.OutputTokens != 3 || s.CostUSD < 0.29 {
+		t.Errorf("done: %+v", s)
+	}
+	for text, want := range map[string]string{
+		"":             "it ended without a result",
+		work:           "it stopped early: toolUse",
+		work + settled: "it stopped early: toolUse",
+		work + `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"no"}}` + "\n" + settled: "no",
+	} {
+		if s := (Pi{}).Summary([]byte(text)); s.Done || s.Error != want {
+			t.Errorf("%q: %+v", text, s)
+		}
+	}
+}
+
 func TestSummary(t *testing.T) {
 	s := ClaudeCode{}.Summary([]byte(`{"type":"system"}
 {"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":3,"total_cost_usd":0.12,"usage":{"input_tokens":10,"cache_read_input_tokens":5,"output_tokens":7}}

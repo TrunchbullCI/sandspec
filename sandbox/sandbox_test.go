@@ -56,6 +56,7 @@ func TestCheckFindsMistakes(t *testing.T) {
 		"harness without key":    {base(Harness{Agent: harness.Codex{Version: "1.2.3"}, User: "ops", Dir: "/srv", Goal: "x"}), "needs a Key"},
 		"harness, loose version": {base(Harness{Agent: harness.Codex{Version: "latest"}, User: "ops", Dir: "/srv", Goal: "x", Key: harness.KeyValue("k")}), "exact Version"},
 		"codex with turns":       {base(Harness{Agent: harness.Codex{Version: "1.2.3"}, User: "ops", Dir: "/srv", Goal: "x", MaxTurns: 3, Key: harness.KeyValue("k")}), "no turn limit"},
+		"pi without provider":    {base(Harness{Agent: harness.Pi{Version: "1.2.3"}, Model: "claude-sonnet-5-6", User: "ops", Dir: "/srv", Goal: "x", Key: harness.KeyValue("k")}), "must start with its provider"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := c.s.Check()

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"maps"
@@ -466,8 +467,8 @@ func putFile(f *wire.File) error {
 
 const npmRegistry = "https://registry.npmjs.org/"
 
-// installPackage unpacks a program from the npm registry after checking it
-// against the registry's hash, and against the lock's if there is one.
+// installPackage unpacks a program after checking it against the published
+// hash, and against the lock's if there is one.
 func installPackage(p *wire.Package, records map[string]string) error {
 	client := &http.Client{Timeout: 10 * time.Minute}
 	get := func(url string) (*http.Response, error) {
@@ -478,26 +479,25 @@ func installPackage(p *wire.Package, records map[string]string) error {
 		}
 		return r, err
 	}
-	r, err := get(npmRegistry + p.Name + "/" + p.Version)
+	address, integrity, err := published(p, get)
 	if err != nil {
 		return err
 	}
-	var meta struct {
-		Dist struct{ Tarball, Integrity string }
+	if p.Integrity != "" && p.Integrity != integrity {
+		return fmt.Errorf("it is published with %s, the lock file has %s", integrity, p.Integrity)
 	}
-	err = json.NewDecoder(r.Body).Decode(&meta)
-	r.Body.Close()
+	var sum hash.Hash
+	kind, _, _ := strings.Cut(integrity, "-")
+	switch kind {
+	case "sha512":
+		sum = sha512.New()
+	case "sha256":
+		sum = sha256.New()
+	default:
+		return fmt.Errorf("it is published without a usable hash: %q", integrity)
+	}
+	r, err := get(address)
 	if err != nil {
-		return err
-	}
-	if p.Integrity != "" && p.Integrity != meta.Dist.Integrity {
-		return fmt.Errorf("the registry has %s, the lock file %s", meta.Dist.Integrity, p.Integrity)
-	}
-	want, ok := strings.CutPrefix(meta.Dist.Integrity, "sha512-")
-	if !ok {
-		return fmt.Errorf("the registry gives no sha512 for it: %q", meta.Dist.Integrity)
-	}
-	if r, err = get(meta.Dist.Tarball); err != nil {
 		return err
 	}
 	defer r.Body.Close()
@@ -507,12 +507,11 @@ func installPackage(p *wire.Package, records map[string]string) error {
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	sum := sha512.New()
 	if _, err := io.Copy(io.MultiWriter(f, sum), r.Body); err != nil {
 		return err
 	}
-	if got := base64.StdEncoding.EncodeToString(sum.Sum(nil)); got != want {
-		return fmt.Errorf("the download has sha512 %s, want %s", got, want)
+	if got := kind + "-" + base64.StdEncoding.EncodeToString(sum.Sum(nil)); got != integrity {
+		return fmt.Errorf("the download has %s, want %s", got, integrity)
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
@@ -520,8 +519,46 @@ func installPackage(p *wire.Package, records map[string]string) error {
 	if err := unpackPackage(f, p); err != nil {
 		return err
 	}
-	records[p.Record] = meta.Dist.Integrity
+	records[p.Record] = integrity
 	return nil
+}
+
+// published returns where a package is and its hash as npm writes it, such as
+// "sha512-" and base64.
+func published(p *wire.Package, get func(string) (*http.Response, error)) (address, integrity string, err error) {
+	from := p.Sums
+	if p.URL == "" {
+		from = npmRegistry + p.Name + "/" + p.Version
+	}
+	r, err := get(from)
+	if err != nil {
+		return "", "", err
+	}
+	defer r.Body.Close()
+	body := io.LimitReader(r.Body, 16<<20)
+	if p.URL == "" {
+		var meta struct {
+			Dist struct{ Tarball, Integrity string }
+		}
+		err := json.NewDecoder(body).Decode(&meta)
+		return meta.Dist.Tarball, meta.Dist.Integrity, err
+	}
+	list, err := io.ReadAll(body)
+	if err != nil {
+		return "", "", err
+	}
+	for line := range strings.Lines(string(list)) {
+		f := strings.Fields(line)
+		if len(f) != 2 || strings.TrimPrefix(f[1], "*") != path.Base(p.URL) {
+			continue
+		}
+		sum, err := hex.DecodeString(f[0])
+		if err != nil || len(sum) != sha256.Size {
+			return "", "", fmt.Errorf("%s has no sha256 for %s: %q", p.Sums, path.Base(p.URL), f[0])
+		}
+		return p.URL, "sha256-" + base64.StdEncoding.EncodeToString(sum), nil
+	}
+	return "", "", fmt.Errorf("%s does not list %s", p.Sums, path.Base(p.URL))
 }
 
 func unpackPackage(r io.Reader, p *wire.Package) error {

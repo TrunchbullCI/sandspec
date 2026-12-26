@@ -79,11 +79,14 @@ type File struct {
 	Mode  uint32 `json:"mode,omitempty"` // with the setuid, setgid and sticky bits of chmod
 }
 
-// Package is an npm tarball that holds a program for this architecture.
+// Package is a tarball that holds a program for this architecture. It comes
+// from the npm registry, or from URL when that is set.
 type Package struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
-	// Integrity is checked against the registry's when set.
+	URL     string `json:"url,omitempty"`
+	Sums    string `json:"sums,omitempty"` // address of a list of sha256 sums
+	// Integrity is checked against the published one when set.
 	Integrity string `json:"integrity,omitempty"`
 	Record    string `json:"record"`
 	// Strip is removed from the start of each path. Other files are skipped.

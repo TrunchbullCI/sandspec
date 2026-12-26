@@ -1,6 +1,6 @@
 ---
 name: linux-sandbox
-description: Declares a Linux sandbox in Go (packages, users, files, systemd services, network rules, coding agents such as Claude Code or Codex), runs it on a throwaway remote VM, and reports results and cost. Use when asked for a disposable server or test environment, to break something for an agent to fix, to evaluate an agent on a real Linux system, or to control what a sandboxed program can reach.
+description: Declares a Linux sandbox in Go (packages, users, files, systemd services, network rules, coding agents such as Claude Code, Codex or Pi), runs it on a throwaway remote VM, and reports results and cost. Use when asked for a disposable server or test environment, to break something for an agent to fix, to evaluate an agent on a real Linux system, or to control what a sandboxed program can reach.
 ---
 
 # Linux sandbox
@@ -77,8 +77,13 @@ Things that go wrong most often:
 - **`Pip` and `Npm` need `Into(dir)` and `As(user)`**, and their runtime from `Apt`:
   `python3-venv`, or `nodejs` and `npm`.
 - **Harness versions must be exact.** Look one up with `npm view @openai/codex
-  version` or `npm view @anthropic-ai/claude-code version`. `MaxTurns` and `Tools`
-  work for Claude Code only; for Codex use `MaxRequests` and `Timeout`.
+  version`, `npm view @anthropic-ai/claude-code version` or `npm view
+  @earendil-works/pi-coding-agent version`.
+- **Not every harness has every limit.** `MaxTurns` works for Claude Code only,
+  `Tools` for Claude Code and Pi. `MaxRequests` and `Timeout` work for all.
+- **Pi's `Model` starts with a provider**: `anthropic/claude-sonnet-5-6`,
+  `openai/...` or `openrouter/...`. `Key` has to be a key of that provider. See
+  `examples/pi` in the checkout.
 - **Set `Model`** to the one you propose, and name it in the question of step 4.
   Without it the harness picks its own default.
 - **A scheduled job is two items with one name:** a `Timer` and a `Service` with
@@ -86,8 +91,9 @@ Things that go wrong most often:
   try its repair. Grade by running the job again on new data.
 
 For a task to solve, declare a `sim.Scenario`: `Events` break things, `Participants`
-act, `Grader` decides. A harness is `sim.Harness("claude-code")` or
-`sim.Harness("codex")` and takes one turn, so use `TurnBased{MaxSteps: 1}`.
+act, `Grader` decides. A harness is `sim.Harness("claude-code")`,
+`sim.Harness("codex")` or `sim.Harness("pi")` and takes one turn, so use
+`TurnBased{MaxSteps: 1}`.
 Events without a time or turn happen first, in the order listed. Grade from outside
 with `l.Get`, and restart the service first, so that a repair has to be in the
 files.
@@ -129,11 +135,13 @@ while the sandbox is up.
 
 ### 4. Run it
 
-Estimate the model's cost for the question in rule 2. A small repair often takes 10
+Estimate the model's cost for the question in rule 2. A small repair often takes 5
 to 40 requests. Each request sends the whole conversation again, usually 20,000 to
 50,000 tokens, most of them at the provider's lower price for cached input, and
-gets 300 to 1,000 tokens back. Look up the model's current prices, including one for
-writing the cache if there is one, and give a range:
+gets 100 to 1,000 tokens back. The one run measured so far, this example with
+`claude-sonnet-5-6`, took 5 requests, 98,703 tokens in and 851 out: $0.07. Look up
+the model's current prices, including one for writing the cache if there is one, and
+give a range:
 
     requests x (cached x cached price + new x input price + output x output price)
 
@@ -165,9 +173,9 @@ broke.
 - The result: passed or not, the grader's notes, and what the agent did in one or two
   sentences, taken from the transcript.
 - The cost: machine time times the hourly price, and for a model the requests and
-  tokens that the command printed. Claude Code prints its own estimate in dollars.
-  For other harnesses multiply the tokens by the provider's current price. Say that
-  these are estimates.
+  tokens that the command printed. Claude Code and Pi print an estimate in dollars.
+  For Codex multiply the tokens by the provider's current price. Say that these are
+  estimates.
 - What is still running and when it expires. Check with `go run . list`.
 
 If something failed, say so with the error. Do not present a run that broke as a

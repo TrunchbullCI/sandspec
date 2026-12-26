@@ -125,7 +125,7 @@ machine the library runs on, and an SSH host must be marked `Throwaway`.
 
 ```go
 sandbox.Harness{
-	Agent:   harness.ClaudeCode{Version: "2.x.y"}, // or harness.Codex{Version: "0.x.y"}
+	Agent:   harness.ClaudeCode{Version: "2.x.y"}, // or harness.Codex, harness.Pi
 	User:    "ops",
 	Dir:     "/srv/shop",
 	Context: "You are on call for this shop.",  // CLAUDE.md or AGENTS.md
@@ -143,6 +143,19 @@ The harness talks to an address on the sandbox's gateway. A proxy there, outside
 the sandbox, adds the key and forwards the few paths the harness needs to the
 provider. Inside there is only a placeholder. Output and transcript are captured
 outside as they are written.
+
+Pi works with many providers, so its `Model` names one: `anthropic/...`,
+`openai/...` or `openrouter/...`. Each has its own address, paths and key header.
+
+| | Claude Code | Codex | Pi |
+| --- | --- | --- | --- |
+| Context, skills, MCP servers | yes | yes | yes |
+| `Tools` | yes | refused | yes, with Pi's names, such as `bash` |
+| `MaxTurns` | yes | refused | refused |
+| `MaxRequests`, `Timeout` | yes | yes | yes |
+| Own estimate of the cost | yes | no | yes |
+
+An option that a harness cannot honour is an error and is never dropped.
 
 ## Network
 

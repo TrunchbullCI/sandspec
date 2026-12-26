@@ -43,6 +43,8 @@ go run . down
 ```
 
 - [examples/shop](examples/shop/main.go) is a full example with two scenarios.
+- [examples/pi](examples/pi/main.go) is a test environment for the coding agent
+  Pi. Claude Code and Codex are declared the same way.
 - [DESIGN.md](DESIGN.md) explains the API and why it is built this way.
 - [HOSTING.md](HOSTING.md) compares Fly and boat.dev.
 - [skills/linux-sandbox](skills/linux-sandbox/SKILL.md) is a skill that lets a
@@ -109,9 +111,9 @@ SIMBOX_TEST_HOST=lima go test ./e2e ./examples/shop -p 1    # whole sandboxes
 SIMBOX_TEST_HOST=ssh:root@host go test ./e2e ./examples/shop -p 1
 ```
 
-The harness tests run the real Claude Code and Codex programs against a scripted
-API and cost nothing. The host must reach the machine that runs the tests; set
-`SIMBOX_TEST_STUB` to its address.
+The harness tests run the real Claude Code, Codex and Pi programs against a
+scripted API and cost nothing. The host must reach the machine that runs the
+tests; set `SIMBOX_TEST_STUB` to its address.
 
 ## Dependencies
 

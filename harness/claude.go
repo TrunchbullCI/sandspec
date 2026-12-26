@@ -27,12 +27,12 @@ func (c ClaudeCode) Install(arch string) (Package, error) {
 	}, err
 }
 
-func (ClaudeCode) Provider() Provider {
+func (ClaudeCode) Provider(string) (Provider, error) {
 	return Provider{
 		Upstream: "https://api.anthropic.com",
 		Paths:    []string{"/v1/messages", "/v1/messages/count_tokens"},
 		Header:   "X-Api-Key",
-	}
+	}, nil
 }
 
 func (ClaudeCode) Configure(j Job) (Config, error) {
@@ -66,7 +66,7 @@ func (ClaudeCode) Configure(j Job) (Config, error) {
 		if len(m.Command) == 0 {
 			return c, fmt.Errorf("MCP server %q has no Command", m.Name)
 		}
-		servers[m.Name] = map[string]any{"command": m.Command[0], "args": m.Command[1:], "env": m.Env}
+		servers[m.Name] = mcpEntry(m)
 	}
 	data, err := json.Marshal(map[string]any{"mcpServers": servers})
 	if err != nil {
@@ -109,6 +109,16 @@ func (ClaudeCode) Summary(stdout []byte) Summary {
 		}
 	}
 	return s
+}
+
+// mcpEntry is a server in the format that MCP clients share. They refuse null
+// for env.
+func mcpEntry(m MCPServer) map[string]any {
+	e := map[string]any{"command": m.Command[0], "args": m.Command[1:]}
+	if len(m.Env) > 0 {
+		e["env"] = m.Env
+	}
+	return e
 }
 
 func npmArch(arch string) (string, error) {

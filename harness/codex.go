@@ -27,12 +27,12 @@ func (c Codex) Install(arch string) (Package, error) {
 	}, err
 }
 
-func (Codex) Provider() Provider {
+func (Codex) Provider(string) (Provider, error) {
 	return Provider{
 		Upstream: "https://api.openai.com",
 		Paths:    []string{"/v1/responses", "/v1/responses/compact", "/v1/models"},
 		Header:   "Authorization", Prefix: "Bearer ",
-	}
+	}, nil
 }
 
 var bareKey = regexp.MustCompile("^[A-Za-z0-9_-]+$")

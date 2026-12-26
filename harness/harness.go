@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-// Agent is a coding agent: [ClaudeCode], [Codex], or your own implementation.
+// Agent is a coding agent: [ClaudeCode], [Codex], [Pi], or your own implementation.
 type Agent interface {
 	// Name is used in paths and messages.
 	Name() string
@@ -17,16 +17,19 @@ type Agent interface {
 	// Configure returns the files the agent reads and the command that runs
 	// it once.
 	Configure(Job) (Config, error)
-	// Provider is where its requests go.
-	Provider() Provider
+	// Provider is where its requests for a model go.
+	Provider(model string) (Provider, error)
 	// Summary reads the result of a run from its standard output.
 	Summary(stdout []byte) Summary
 }
 
-// Package is a tarball from the npm registry that holds a ready program.
+// Package is a tarball that holds a ready program. It comes from the npm
+// registry, or from URL when that is set.
 type Package struct {
 	Name    string // such as "@openai/codex"
 	Version string
+	URL     string // of a .tar.gz
+	Sums    string // of a file in the format of sha256sum that lists it
 	Strip   string // path in the tarball that becomes Into
 	Into    string
 	Program string // the program's path in the sandbox

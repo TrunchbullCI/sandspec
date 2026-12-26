@@ -261,7 +261,7 @@ func (s *spec) accounts(arch string, lock lockSet) (wire.Stage, error) {
 		}
 		request, record := hash(pkg), "harness:"+h.Agent.Name()
 		step := wire.Package{
-			Name: pkg.Name, Version: pkg.Version, Strip: pkg.Strip, Into: pkg.Into, Record: record,
+			Name: pkg.Name, Version: pkg.Version, URL: pkg.URL, Sums: pkg.Sums, Strip: pkg.Strip, Into: pkg.Into, Record: record,
 		}
 		if lines, ok := lock.get(record, request); ok {
 			step.Integrity = lines[0]
@@ -546,15 +546,18 @@ func (s *spec) harnessFiles(p *wire.Plan, i int, h Harness, add func(...wire.Ste
 		return fmt.Errorf("Harness %s: %w", h.Agent.Name(), err)
 	}
 	made := map[string]bool{job.Home: true}
-	for _, f := range c.Files {
-		// Folders the harness keeps its state in belong to its user.
-		if inside(f.Path, job.Home) {
-			top := path.Join(job.Home, strings.SplitN(strings.TrimPrefix(f.Path, job.Home+"/"), "/", 2)[0])
-			if top != f.Path && !made[top] {
-				made[top] = true
-				add(wire.Step{Label: "directory " + top, File: &wire.File{Path: top, Dir: true, Owner: h.User, Group: h.User, Mode: 0o755}})
-			}
+	// Folders the harness keeps its state in belong to its user.
+	var folder func(string)
+	folder = func(dir string) {
+		if made[dir] || !inside(dir, job.Home) {
+			return
 		}
+		folder(path.Dir(dir))
+		made[dir] = true
+		add(wire.Step{Label: "directory " + dir, File: &wire.File{Path: dir, Dir: true, Owner: h.User, Group: h.User, Mode: 0o755}})
+	}
+	for _, f := range c.Files {
+		folder(path.Dir(f.Path))
 		st := file(f.Path, string(f.Data))
 		if f.Owned {
 			st.File.Owner, st.File.Group = h.User, h.User
@@ -565,7 +568,10 @@ func (s *spec) harnessFiles(p *wire.Plan, i int, h Harness, add func(...wire.Ste
 	if requests == 0 {
 		requests = 200
 	}
-	to := h.Agent.Provider()
+	to, err := h.Agent.Provider(h.Model)
+	if err != nil {
+		return fmt.Errorf("Harness %s: %w", h.Agent.Name(), err)
+	}
 	p.Proxies = append(p.Proxies, wire.Proxy{
 		Port: proxyPort + i, Upstream: cmpOr(h.Upstream, to.Upstream), Paths: to.Paths, Header: to.Header, Prefix: to.Prefix, Requests: requests,
 	})
