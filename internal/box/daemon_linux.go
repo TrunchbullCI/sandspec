@@ -1,6 +1,7 @@
 package box
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,6 +26,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"example.com/simulation-go/backend"
+	"example.com/simulation-go/internal/proxy"
 	"example.com/simulation-go/internal/wire"
 )
 
@@ -230,6 +232,7 @@ func (d *daemon) routes() http.Handler {
 	mux.HandleFunc("POST /reset", d.reset)
 	mux.HandleFunc("POST /exec", d.exec)
 	mux.HandleFunc("POST /network", d.network)
+	mux.HandleFunc("POST /proxy", d.proxyRules)
 	mux.HandleFunc("POST /freeze", d.freeze)
 	mux.HandleFunc("POST /dial", d.dial)
 	mux.HandleFunc("GET /runs", d.runs.serve)
@@ -249,9 +252,9 @@ func (d *daemon) info(w http.ResponseWriter, _ *http.Request) {
 	i := wire.Info{Version: d.version, Arch: runtime.GOARCH, Kernel: unix.ByteSliceToString(uts.Release[:]), Expires: d.expires}
 	if d.system != nil && d.system.running() {
 		i.Sandbox = d.system.plan.Name
-		i.Requests = map[int]int{}
-		for _, p := range d.system.gateway.proxies {
-			i.Requests[p.Port] = min(int(p.used.Load()), p.Requests)
+		i.Requests = map[string]int{}
+		for _, p := range d.system.proxies {
+			i.Requests[p.Name] = p.Used()
 		}
 	}
 	_ = json.NewEncoder(w).Encode(i)
@@ -441,6 +444,23 @@ type runLine struct {
 	Exit  *backend.Exit `json:"exit,omitempty"`
 }
 
+// admit checks who a command runs as, and makes its token work until revoke.
+func (s *system) admit(x wire.Exec) (revoke func(), err error) {
+	revoke = func() {}
+	if x.User != "" && x.User != "root" && !slices.Contains(s.plan.Agents, x.User) {
+		return revoke, fmt.Errorf("%q is not a User with Agent set", x.User)
+	}
+	if x.Token == "" {
+		return revoke, nil
+	}
+	p, err := s.proxy(x.Proxy)
+	if err != nil {
+		return revoke, err
+	}
+	p.Grant(x.Token, x.User)
+	return func() { p.Revoke(x.Token) }, nil
+}
+
 // exec runs one command. The first line of the request describes it and the
 // rest is its input. The command ends when the request does.
 func (d *daemon) exec(w http.ResponseWriter, r *http.Request) {
@@ -460,15 +480,15 @@ func (d *daemon) exec(w http.ResponseWriter, r *http.Request) {
 	var c *command
 	err := errNotRunning
 	run := 0
+	revoke := func() {}
 	if s != nil {
-		agent := x.User != "" && x.User != "root"
-		if agent && !slices.Contains(s.plan.Agents, x.User) {
-			err = fmt.Errorf("%q is not a User with Agent set", x.User)
-		} else if c, err = s.enter(entry{Exec: x, Env: s.plan.Env}); err == nil {
+		if revoke, err = s.admit(x); err == nil {
+			c, err = s.enter(entry{Exec: x, Env: s.env(cmp.Or(x.User, "root"))})
 			run = s.runs
 		}
 	}
 	d.mu.Unlock()
+	defer revoke()
 	if err != nil {
 		fail(err)
 		return
@@ -512,6 +532,7 @@ func (d *daemon) exec(w http.ResponseWriter, r *http.Request) {
 	// What the command leaves running would hold its output open, so it ends
 	// with the command.
 	exit := c.wait()
+	revoke()
 	_ = c.cgroup.kill()
 	wg.Wait()
 	if err := c.stop(); err != nil {
@@ -532,6 +553,23 @@ func (d *daemon) network(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.gateway.setRules(n)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (d *daemon) proxyRules(w http.ResponseWriter, r *http.Request) {
+	var n wire.ProxyRules
+	err := json.NewDecoder(r.Body).Decode(&n)
+	s, runErr := d.current()
+	if err = errors.Join(err, runErr); err == nil {
+		var x *proxy.Proxy
+		if x, err = s.proxy(n.Name); err == nil {
+			x.SetRules(n.Rules)
+		}
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

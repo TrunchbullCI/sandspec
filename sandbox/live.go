@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,15 +74,34 @@ func (s *Sandbox) Up(ctx context.Context, host Host, o Options) (*Live, error) {
 	return l, nil
 }
 
-// CheckKeys reports harness keys that cannot be read. Up does so as well, but
-// only once there is a host.
+// CheckKeys reports keys of harnesses and proxies that cannot be read. Up does
+// so as well, but only once there is a host.
 func (s *Sandbox) CheckKeys() error {
-	for _, h := range s.spec.harnesses {
-		if _, err := h.Key.Read(); err != nil {
-			return fmt.Errorf("Harness %s: %w", h.Agent.Name(), err)
+	_, err := s.spec.keys()
+	return err
+}
+
+// keys reads the key of every proxy, in the order of the plan.
+func (s *spec) keys() ([]string, error) {
+	var keys []string
+	for _, h := range s.harnesses {
+		k, err := h.Key.Read()
+		if err != nil {
+			return nil, fmt.Errorf("Harness %s: %w", h.Agent.Name(), err)
 		}
+		keys = append(keys, k)
 	}
-	return nil
+	for _, p := range s.proxies {
+		k := ""
+		if !p.Key.IsZero() {
+			var err error
+			if k, err = p.Key.Read(); err != nil {
+				return nil, fmt.Errorf("Proxy %s: %w", p.Name, err)
+			}
+		}
+		keys = append(keys, k)
+	}
+	return keys, nil
 }
 
 func (s *Sandbox) up(ctx context.Context, c *client, arch string, o Options) (*Live, error) {
@@ -93,10 +113,12 @@ func (s *Sandbox) up(ctx context.Context, c *client, arch string, o Options) (*L
 	if err != nil {
 		return nil, err
 	}
-	for i, h := range s.spec.harnesses {
-		if plan.Proxies[i].Key, err = h.Key.Read(); err != nil {
-			return nil, fmt.Errorf("Harness %s: %w", h.Agent.Name(), err)
-		}
+	keys, err := s.spec.keys()
+	if err != nil {
+		return nil, err
+	}
+	for i := range plan.Proxies {
+		plan.Proxies[i].Key = keys[i]
 	}
 	ready, err := c.progress(ctx, "/up", wire.UpRequest{Plan: *plan, TTL: o.TTL}, o.Progress)
 	if err != nil {
@@ -184,13 +206,13 @@ func (l *Live) Run(ctx context.Context, c Cmd) (Result, error) {
 	if c.User != "" && c.User != "root" {
 		kind = "agent"
 	}
-	return l.run(ctx, c, kind)
+	return l.run(ctx, c, wire.Exec{Kind: kind})
 }
 
 const maxResult = 8 << 20
 
-func (l *Live) run(ctx context.Context, c Cmd, kind string) (Result, error) {
-	x := wire.Exec{Args: c.Args, User: c.User, Dir: c.Dir, Env: c.Env, Timeout: c.Timeout, Kind: kind}
+func (l *Live) run(ctx context.Context, c Cmd, x wire.Exec) (Result, error) {
+	x.Args, x.User, x.Dir, x.Env, x.Timeout = c.Args, c.User, c.Dir, c.Env, c.Timeout
 	if c.Shell != "" {
 		x.Args = []string{"/bin/sh", "-c", c.Shell}
 	}
@@ -393,7 +415,29 @@ func (l *Live) SetNetwork(ctx context.Context, n Network) error {
 	return l.client.post(ctx, "/network", n.wire())
 }
 
-// Cut takes the sandbox off the network, in both directions.
+// SetProxyRules replaces the rules of a [Proxy], named by its Name, or the
+// Rules of a [Harness], named after its agent. A harness keeps the requests it
+// needs unless a rule denies them. Requests on their way that are no longer
+// allowed end. It lasts until the next reset.
+func (l *Live) SetProxyRules(ctx context.Context, name string, rules ...ProxyRule) error {
+	for _, h := range l.sandbox.spec.harnesses {
+		if h.Agent.Name() == name {
+			_, all, err := h.access(rules)
+			if err != nil {
+				return err
+			}
+			return l.client.post(ctx, "/proxy", wire.ProxyRules{Name: name, Rules: all})
+		}
+	}
+	all, err := wireRules(rules)
+	if err != nil {
+		return err
+	}
+	return l.client.post(ctx, "/proxy", wire.ProxyRules{Name: name, Rules: all})
+}
+
+// Cut takes the sandbox off the network, in both directions. Harnesses and
+// users of a [Proxy] can still reach those; see SetProxyRules.
 func (l *Live) Cut(ctx context.Context) error { return l.SetNetwork(ctx, Network{}) }
 
 // Freeze stops every process in the sandbox until Thaw.
@@ -418,12 +462,18 @@ func (c Connection) String() string {
 	if c.Name != "" {
 		to = c.Name
 	}
+	if c.Method != "" {
+		to = c.Method + " " + to
+	}
 	if c.Port != 0 {
 		to = net.JoinHostPort(to, strconv.Itoa(c.Port))
 	}
 	line := fmt.Sprintf("%s %-7s %-5s %s", c.Time.UTC().Format("15:04:05.000"), verdict, c.Protocol, to)
-	if c.Reason != "" {
-		line += " (" + c.Reason + ")"
+	if c.User != "" {
+		line += " by " + c.User
+	}
+	if c.Reason+c.Rule != "" {
+		line += " (" + c.Reason + c.Rule + ")"
 	}
 	return line
 }
@@ -542,10 +592,14 @@ func (l *Live) RunHarness(ctx context.Context, name string, out io.Writer) (Harn
 	if out != nil {
 		stdout = io.MultiWriter(&output, out)
 	}
+	token := rand.Text()
+	for k, v := range c.Env {
+		c.Env[k] = strings.ReplaceAll(v, harness.Placeholder, token)
+	}
 	began := time.Now()
 	r, err := l.run(ctx, Cmd{
 		User: h.User, Args: c.Args, Dir: h.Dir, Env: c.Env, Stdin: bytes.NewReader(c.Input), Stdout: stdout, Timeout: timeout,
-	}, "harness")
+	}, wire.Exec{Kind: "harness", Proxy: h.Agent.Name(), Token: token})
 	got := HarnessResult{
 		Summary: h.Agent.Summary(output.Bytes()), Exit: r.Exit, Output: output.Bytes(), Stderr: r.Stderr,
 		Duration: time.Since(began), Enforced: r.Enforced,
@@ -554,7 +608,7 @@ func (l *Live) RunHarness(ctx context.Context, name string, out io.Writer) (Harn
 		return got, err
 	}
 	info, err := l.client.info(ctx)
-	got.Requests = info.Requests[proxyPort+at]
+	got.Requests = info.Requests[h.Agent.Name()]
 	return got, err
 }
 

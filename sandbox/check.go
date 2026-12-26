@@ -10,6 +10,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"example.com/simulation-go/harness"
+	"example.com/simulation-go/internal/proxy"
 )
 
 // rootGroups are groups whose members can become root.
@@ -33,6 +36,7 @@ var (
 	sysctlRE  = regexp.MustCompile(`^[a-z0-9_-]+([./][A-Za-z0-9_-]+)+$`)
 	packageRE = regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9@/._+:~\[\]<>=!,-]*$`)
 	domainRE  = regexp.MustCompile(`^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*$`)
+	headerRE  = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 	versionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.-]*$`)
 )
 
@@ -127,6 +131,7 @@ func (s *spec) check() error {
 	c.checkServices()
 	c.checkRest()
 	c.checkHarnesses()
+	c.checkProxies()
 	return errors.Join(c.errs...)
 }
 
@@ -453,11 +458,90 @@ func (c *checker) checkHarnesses() {
 		if h.Key.IsZero() {
 			c.fail("%s needs a Key, such as harness.KeyFromEnv(\"ANTHROPIC_API_KEY\")", what)
 		}
-		if u, err := url.Parse(h.Upstream); err != nil || h.Upstream != "" && (u.Host == "" || u.Scheme != "https" && u.Scheme != "http") {
-			c.fail("%s: Upstream %q is not a web address", what, h.Upstream)
+		if h.Upstream != "" {
+			c.add(what, checkUpstream(h.Upstream))
+		}
+		if h.Model == "" {
+			c.fail("%s needs a Model; the key works for that one only", what)
+		} else if to, _, err := h.access(h.Rules); err != nil {
+			c.add(what, err)
+		} else {
+			c.add(what, h.keepsModel(to))
 		}
 		if h.MaxRequests < 0 || h.MaxTurns < 0 || h.Timeout < 0 {
 			c.fail("%s: limits must not be negative", what)
+		}
+	}
+}
+
+// keepsModel refuses rules that leave the harness without its model.
+func (h Harness) keepsModel(to harness.Provider) error {
+	needed, err := proxy.Parse(to.Requests[0])
+	if err != nil {
+		return err
+	}
+	parts, err := proxy.Split(needed.Path)
+	if err != nil {
+		return err
+	}
+	rules, err := wireRules(h.Rules)
+	for _, r := range rules {
+		if r.Deny && proxy.Matches(r, needed.Method, parts) {
+			return fmt.Errorf("%s refuses %s, which it needs to reach its model", r, to.Requests[0])
+		}
+	}
+	return err
+}
+
+func checkUpstream(address string) error {
+	u, err := url.Parse(address)
+	if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("Upstream %q is not a web address such as https://api.example.com", address)
+	}
+	return nil
+}
+
+func (c *checker) checkProxies() {
+	taken := map[string]bool{}
+	for _, h := range c.harnesses {
+		if h.Agent != nil {
+			taken[h.Agent.Name()] = true
+		}
+	}
+	for _, p := range c.proxies {
+		what := fmt.Sprintf("Proxy %q", p.Name)
+		if !hostRE.MatchString(p.Name) || p.Name[0] <= '9' {
+			c.fail("%s: Name must start with a lowercase letter and have only those, digits and -", what)
+		}
+		if taken[p.Name] {
+			c.fail("%s: the name is used twice", what)
+		}
+		taken[p.Name] = true
+		c.add(what, checkUpstream(p.Upstream))
+		if len(p.Users) == 0 {
+			c.fail("%s: list the Users who may use it", what)
+		}
+		for _, u := range p.Users {
+			c.user(what, u)
+		}
+		if _, err := wireRules(p.Rules); err != nil {
+			c.add(what, err)
+		} else if !slices.ContainsFunc(p.Rules, func(r ProxyRule) bool { return !r.deny }) {
+			c.fail("%s: Rules allow nothing; add one such as sandbox.Allow(\"GET /*\")", what)
+		}
+		if p.MaxRequests < 0 {
+			c.fail("%s: MaxRequests must not be negative", what)
+		}
+		if p.Header != "" && !headerRE.MatchString(p.Header) || strings.ContainsAny(p.Prefix, "\r\n") {
+			c.fail("%s: Header %q and Prefix %q cannot carry a key", what, p.Header, p.Prefix)
+		}
+		if p.Header == "" && p.Prefix != "" {
+			c.fail("%s: Prefix needs a Header", what)
+		}
+		for _, end := range []string{"_URL", "_TOKEN"} {
+			if name := strings.ToUpper(strings.ReplaceAll(p.Name, "-", "_")) + end; c.env[name] != "" {
+				c.fail("%s sets the variable %s, which Env declares too", what, name)
+			}
 		}
 	}
 }

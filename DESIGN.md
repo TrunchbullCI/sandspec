@@ -130,7 +130,7 @@ sandbox.Harness{
 	Dir:     "/srv/shop",
 	Context: "You are on call for this shop.",  // CLAUDE.md or AGENTS.md
 	Goal:    "The shop is down. Get http://localhost/ to answer 200.",
-	Model:   "...",
+	Model:   "claude-sonnet-5-6", // required, a full name
 	Skills:  skills, // an fs.FS of Agent Skills folders
 	MCP:     []harness.MCPServer{{Name: "docs", Command: []string{"docs-mcp"}}},
 	Tools:   []string{"Bash", "Read", "Edit"},
@@ -140,9 +140,18 @@ sandbox.Harness{
 ```
 
 The harness talks to an address on the sandbox's gateway. A proxy there, outside
-the sandbox, adds the key and forwards the few paths the harness needs to the
-provider. Inside there is only a placeholder. Output and transcript are captured
-outside as they are written.
+the sandbox, adds the key and forwards the few requests the harness needs to the
+provider. Inside there is only a random token, made for one run and revoked when it
+ends. It is in the harness's environment, which other users cannot read, and never on
+a command line. A call without it is refused before the provider hears of it, and does
+not count towards `MaxRequests`. Output and transcript are captured outside as they
+are written.
+
+The proxy also reads which model a request names, and refuses any but `Model` and
+`OtherModels`: in the request itself, as a fallback, or in a tool that the provider
+runs. So `Model` must be a full name; an alias such as `opus` is refused. Claude Code
+uses a second model for small jobs and subagents. It gets `Model` for those too,
+unless `OtherModels` has one of that family, such as `claude-haiku-4-5`.
 
 Pi works with many providers, so its `Model` names one: `anthropic/...`,
 `openai/...` or `openrouter/...`. Each has its own address, paths and key header.
@@ -156,6 +165,25 @@ Pi works with many providers, so its `Model` names one: `anthropic/...`,
 | Own estimate of the cost | yes | no | yes |
 
 An option that a harness cannot honour is an error and is never dropped.
+
+## Proxies
+
+`sandbox.Proxy` is the harness's proxy for any other service. The README shows one.
+The differences: the author writes the rules, requests are not read, and each user
+in `Users` gets a token when the sandbox starts, in variables and in a file of its
+own under `/run/proxy`. A reset makes new ones.
+
+Rules have no order, like everything else in a declaration, so that a `Deny` cannot be
+defeated by a line above it. `Deny` ignores case, because some servers do. The path
+is sent on in exactly the form that was checked, and headers that make some servers
+read another method or path are removed.
+
+A harness starts with rules for the requests it needs, and `Harness.Rules` adds to
+them. A `Deny` that would leave it without a model is a mistake that `check` reports.
+A scenario may still do that during a run, with `sim.ChangeProxy`.
+
+`Cut` ends what `Network` allows. It leaves proxies alone, so a harness keeps its model
+while its world is offline.
 
 ## Network
 
@@ -183,7 +211,7 @@ add iptables rules inside, for example between services.
 flowchart LR
   you["Your program or CLI"] -- "ssh, stdio" --> helper
   subgraph vm["Throwaway VM with an expiry"]
-    helper["simbox helper: network, key proxy, limits, logs"]
+    helper["simbox helper: network, proxies with keys, limits, logs"]
     subgraph box["Sandbox: the declared root filesystem"]
       systemd["systemd"] --> services
       agent["agent, ordinary user"]

@@ -32,6 +32,12 @@ func TestConfigure(t *testing.T) {
 	if c.Env["ANTHROPIC_BASE_URL"] != job.Proxy || c.Env["ANTHROPIC_API_KEY"] != Placeholder {
 		t.Errorf("Claude Code environment: %v", c.Env)
 	}
+	other := job
+	other.Model, other.OtherModels = "claude-sonnet-5-6", []string{"claude-haiku-4-5"}
+	c, err = ClaudeCode{}.Configure(other)
+	if e := c.Env; err != nil || e["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != "claude-haiku-4-5" || e["ANTHROPIC_DEFAULT_OPUS_MODEL"] != other.Model || e["ANTHROPIC_DEFAULT_SONNET_MODEL"] != other.Model {
+		t.Errorf("Claude Code's families: %v, %v", c.Env, err)
+	}
 	c, err = Codex{Version: "0.180.0"}.Configure(job)
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +85,28 @@ func TestPiProviders(t *testing.T) {
 	j.Model, j.MaxTurns = "openai/x", 3
 	if _, err := (Pi{}).Configure(j); err == nil {
 		t.Error("a turn limit was accepted")
+	}
+}
+
+func TestModelInRequests(t *testing.T) {
+	for _, c := range []struct {
+		agent       Agent
+		model, want string
+	}{
+		{ClaudeCode{}, "claude-sonnet-5-6[1m]", "claude-sonnet-5-6"},
+		{Codex{}, "gpt-6.2-sol", "gpt-6.2-sol"},
+		{Pi{}, "openai/gpt-6.2-sol:high", "gpt-6.2-sol"},
+		{Pi{}, "openrouter/z-ai/glm-5", "z-ai/glm-5"},
+		{Pi{}, "openrouter/z-ai/glm-5:free", "z-ai/glm-5:free"},
+	} {
+		if p, err := c.agent.Provider(c.model); err != nil || p.Model != c.want {
+			t.Errorf("%s: %q, %v", c.model, p.Model, err)
+		}
+	}
+	for _, model := range []string{"", "sonnet", "opus[1m]", "opusplan"} {
+		if _, err := (ClaudeCode{}).Provider(model); err == nil {
+			t.Errorf("the model %q was accepted", model)
+		}
 	}
 }
 

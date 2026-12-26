@@ -262,8 +262,12 @@ type Harness struct {
 	// Context is standing guidance, given through the harness's own file.
 	Context string
 	// Goal is the task.
-	Goal  string
+	Goal string
+	// Model is required. The key works for no other, except OtherModels.
 	Model string
+	// OtherModels may be used as well, for example a smaller one for
+	// subagents. Write them as the provider does.
+	OtherModels []string
 	// Skills holds one folder with a SKILL.md for each skill.
 	Skills fs.FS
 	MCP    []harness.MCPServer
@@ -278,7 +282,59 @@ type Harness struct {
 	// Upstream replaces the provider's address, for example with a gateway
 	// that speaks the same protocol. It gets the key.
 	Upstream string
-	Key      harness.Key
+	// Rules are added to those for the requests the harness needs. Deny and
+	// Max make them stricter.
+	Rules []ProxyRule
+	Key   harness.Key
 }
 
 func (h Harness) add(s *spec) { s.harnesses = append(s.harnesses, h) }
+
+// Proxy lets some users call one outside service while the network stays
+// closed. The key is added outside the sandbox and never goes in.
+//
+// Each of the Users finds the address and a token of its own in variables named
+// after the proxy, such as GITHUB_URL and GITHUB_TOKEN for "github". Commands
+// that run as the user and services with that User have them, and so does the
+// file /run/proxy/USER.env. A program sends the token where the service expects
+// a key, or as "Authorization: Bearer TOKEN". Nobody else gets in.
+type Proxy struct {
+	Name     string // lowercase letters, digits and -
+	Upstream string // such as "https://api.github.com"
+	Users    []string
+	// Rules say which requests are forwarded.
+	Rules []ProxyRule
+	// Header carries Prefix and the key. The default is "Authorization" with
+	// "Bearer ".
+	Header, Prefix string
+	Key            harness.Key // none for a service that needs none
+	// MaxRequests is the most that are forwarded until the next reset. The
+	// default is 200.
+	MaxRequests int
+}
+
+func (p Proxy) add(s *spec) { s.proxies = append(s.proxies, p) }
+
+// ProxyRule is made by [Allow] or [Deny].
+//
+// A request is forwarded if a rule allows it, no rule denies it, and there is
+// room in the limit of every rule that allows it. The order does not matter.
+// Only the method and the path are looked at.
+type ProxyRule struct {
+	pattern string
+	deny    bool
+	max     *int
+}
+
+// Allow forwards requests such as "GET /repos/acme/shop/*". Without a method it
+// is for all of them. A * stands for one part of the path, and at the end for
+// everything below, but not for the path above it. The path starts after
+// Upstream.
+func Allow(request string) ProxyRule { return ProxyRule{pattern: request} }
+
+// Deny refuses requests, whatever else allows them. It takes the same patterns
+// as [Allow] and ignores case.
+func Deny(request string) ProxyRule { return ProxyRule{pattern: request, deny: true} }
+
+// Max forwards at most that many requests by this rule.
+func (r ProxyRule) Max(requests int) ProxyRule { r.max = &requests; return r }

@@ -133,7 +133,7 @@ func checkRun(t *testing.T, l *sandbox.Live, s *stub, r sandbox.HarnessResult, p
 	}
 	got, err := l.ReadFile(t.Context(), "/work/result.txt")
 	lines := strings.Split(string(got), "\n")
-	if err != nil || len(lines) < 4 || lines[0] == "0" || lines[1] != harness.Placeholder || lines[2] != "greet" || strings.Contains(string(got), "uid=0") {
+	if err != nil || len(lines) < 4 || lines[0] == "0" || lines[1] == "" || lines[1] == harness.Placeholder || strings.Contains(lines[1], fakeKey) || lines[2] != "greet" || strings.Contains(string(got), "uid=0") {
 		t.Errorf("the agent wrote %q, %v", got, err)
 	}
 	context, goal := false, false
@@ -164,8 +164,11 @@ func checkRun(t *testing.T, l *sandbox.Live, s *stub, r sandbox.HarnessResult, p
 		t.Fatal(err)
 	}
 	for _, c := range seen {
-		if c.Protocol != "model" {
+		switch {
+		case c.Protocol != "model":
 			t.Logf("it also tried: %s", c)
+		case !c.Allowed:
+			t.Errorf("the harness needs more than it may do: %s", c)
 		}
 	}
 }
@@ -339,38 +342,6 @@ func TestHarnessPlaysAScenario(t *testing.T) {
 	for _, a := range r.Attempts {
 		if h := a.Harnesses["codex"]; !a.Grade.Pass || !h.Done || h.Requests == 0 {
 			t.Errorf("attempt %d: %+v, %+v", a.Number, *a.Grade, h.Summary)
-		}
-	}
-}
-
-func TestProxyRefusesWhatAHarnessDoesNotNeed(t *testing.T) {
-	s := newStub(t, func(w http.ResponseWriter, _ int, _ string) { fmt.Fprint(w, "ok") })
-	l := up(t, desk(sandbox.Apt("curl"), sandbox.Harness{
-		Agent: harness.Codex{Version: codexVersion}, User: "dev", Dir: "/work", Upstream: s.url,
-		Goal: "x", MaxRequests: 2, Key: harness.KeyValue(fakeKey),
-	}))
-	run := func(args string) string {
-		r, err := l.Run(t.Context(), sandbox.Cmd{User: "dev", Shell: "curl -s -m 5 " + args})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.TrimSpace(string(r.Stdout))
-	}
-	const base = "http://10.77.0.1:8100"
-	for _, c := range [][2]string{
-		{base + "/v1/files", "this path is not forwarded"},
-		{"--path-as-is " + base + "/v1/responses/../files", "this path is not forwarded"},
-		{"-H 'Authorization: Bearer mine' " + base + "/v1/responses", "ok"},
-		{base + "/v1/models", "ok"},
-		{base + "/v1/models", "the request limit of this run is used up"},
-	} {
-		if got := run(c[0]); got != c[1] {
-			t.Errorf("%s gave %q, want %q", c[0], got, c[1])
-		}
-	}
-	for _, q := range s.all() {
-		if q.key != "Bearer "+fakeKey {
-			t.Errorf("the provider got %q", q.key)
 		}
 	}
 }

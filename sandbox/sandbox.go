@@ -90,6 +90,7 @@ type spec struct {
 	limits      []Limits
 	networks    []Network
 	harnesses   []Harness
+	proxies     []Proxy
 	lockFile    string
 	errs        []error
 }
@@ -111,6 +112,7 @@ func (s spec) clone() spec {
 	s.limits = slices.Clone(s.limits)
 	s.networks = slices.Clone(s.networks)
 	s.harnesses = slices.Clone(s.harnesses)
+	s.proxies = slices.Clone(s.proxies)
 	s.errs = slices.Clone(s.errs)
 	return s
 }

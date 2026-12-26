@@ -19,6 +19,22 @@ func base(items ...Item) *Sandbox {
 	return New("ubuntu:24.04", Group("team"), agent, User{Name: "shop", System: true}, Items(items))
 }
 
+func coder(change ...func(*Harness)) Harness {
+	h := Harness{Agent: harness.Codex{Version: "1.2.3"}, User: "ops", Dir: "/srv", Goal: "x", Key: harness.KeyValue("k")}
+	for _, c := range change {
+		c(&h)
+	}
+	return h
+}
+
+func proxied(change ...func(*Proxy)) Proxy {
+	p := Proxy{Name: "github", Upstream: "https://api.example.com", Users: []string{"ops"}, Rules: []ProxyRule{Allow("GET /repos/*")}, Key: harness.KeyValue("sk-secret")}
+	for _, c := range change {
+		c(&p)
+	}
+	return p
+}
+
 func TestCheckFindsMistakes(t *testing.T) {
 	for name, c := range map[string]struct {
 		s    *Sandbox
@@ -54,9 +70,28 @@ func TestCheckFindsMistakes(t *testing.T) {
 		"harness as a person": {base(Harness{Agent: harness.Codex{Version: "1.2.3"}, User: "shop", Dir: "/srv", Goal: "x", Key: harness.KeyValue("k")}),
 			"User with Agent set"},
 		"harness without key":    {base(Harness{Agent: harness.Codex{Version: "1.2.3"}, User: "ops", Dir: "/srv", Goal: "x"}), "needs a Key"},
-		"harness, loose version": {base(Harness{Agent: harness.Codex{Version: "latest"}, User: "ops", Dir: "/srv", Goal: "x", Key: harness.KeyValue("k")}), "exact Version"},
-		"codex with turns":       {base(Harness{Agent: harness.Codex{Version: "1.2.3"}, User: "ops", Dir: "/srv", Goal: "x", MaxTurns: 3, Key: harness.KeyValue("k")}), "no turn limit"},
+		"harness, loose version": {base(Harness{Agent: harness.Codex{Version: "latest"}, Model: "m", User: "ops", Dir: "/srv", Goal: "x", Key: harness.KeyValue("k")}), "exact Version"},
+		"codex with turns":       {base(Harness{Agent: harness.Codex{Version: "1.2.3"}, Model: "m", User: "ops", Dir: "/srv", Goal: "x", MaxTurns: 3, Key: harness.KeyValue("k")}), "no turn limit"},
 		"pi without provider":    {base(Harness{Agent: harness.Pi{Version: "1.2.3"}, Model: "claude-sonnet-5-6", User: "ops", Dir: "/srv", Goal: "x", Key: harness.KeyValue("k")}), "must start with its provider"},
+		"harness without model":  {base(coder()), "needs a Model"},
+		"model that changes":     {base(coder(func(h *Harness) { h.Agent, h.Model = harness.ClaudeCode{Version: "2.1.358"}, "opus" })), "changes over time"},
+		"harness cut off from its model": {base(coder(func(h *Harness) { h.Model, h.Rules = "m", []ProxyRule{Deny("/v1/*")} })),
+			"Deny /v1/* refuses POST /v1/responses"},
+		"proxy without rules":       {base(proxied(func(p *Proxy) { p.Rules = nil })), "Rules allow nothing"},
+		"proxy that only denies":    {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Deny("/a")} })), "Rules allow nothing"},
+		"proxy, bad rule":           {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Allow("get /a")} })), "is not a rule"},
+		"proxy, dots in a rule":     {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Allow("/a/../b")} })), "is not a rule"},
+		"proxy, half a wildcard":    {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Allow("/a*")} })), "whole part"},
+		"proxy, limit on Deny":      {base(proxied(func(p *Proxy) { p.Rules = append(p.Rules, Deny("/a").Max(2)) })), "Max is for Allow"},
+		"proxy, limit of nothing":   {base(proxied(func(p *Proxy) { p.Rules = []ProxyRule{Allow("/a").Max(0)} })), "at least 1"},
+		"proxy, bad upstream":       {base(proxied(func(p *Proxy) { p.Upstream = "api.example.com" })), "is not a web address"},
+		"proxy for nobody":          {base(proxied(func(p *Proxy) { p.Users = nil })), "list the Users"},
+		"proxy for a stranger":      {base(proxied(func(p *Proxy) { p.Users = []string{"eve"} })), `there is no user "eve"`},
+		"two proxies with one name": {base(proxied(), proxied()), "used twice"},
+		"proxy named like a harness": {base(coder(func(h *Harness) { h.Model = "m" }), proxied(func(p *Proxy) { p.Name = "codex" })),
+			"used twice"},
+		"proxy, bad name":        {base(proxied(func(p *Proxy) { p.Name = "Git Hub" })), "lowercase letter"},
+		"proxy, variable in use": {base(proxied(), Env{"GITHUB_TOKEN": "x"}), "which Env declares too"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := c.s.Check()
@@ -178,7 +213,7 @@ func TestServiceUnit(t *testing.T) {
 }
 
 func TestKeyIsNotInThePlan(t *testing.T) {
-	s := base(Harness{Agent: harness.ClaudeCode{Version: "2.1.358"}, User: "ops", Dir: "/srv", Goal: "x", Key: harness.KeyValue("sk-secret")})
+	s := base(Harness{Agent: harness.ClaudeCode{Version: "2.1.358"}, Model: "m", User: "ops", Dir: "/srv", Goal: "x", Key: harness.KeyValue("sk-secret")}, proxied())
 	text, _ := json.Marshal(compiled(t, s, nil))
 	if strings.Contains(string(text), "sk-secret") {
 		t.Fatal("the key is in the plan")
@@ -190,5 +225,54 @@ func TestWithLeavesTheOriginalAlone(t *testing.T) {
 	b := a.With(Env{"A": "2"}, File{Path: "/srv/x"})
 	if a.spec.env["A"] != "1" || len(a.spec.files) != 0 || b.spec.env["A"] != "2" || !reflect.DeepEqual(a.spec.users, b.spec.users) {
 		t.Fatal("With changed the sandbox it was called on")
+	}
+}
+
+func TestProxiesInThePlan(t *testing.T) {
+	s := base(
+		coder(func(h *Harness) {
+			h.Model, h.OtherModels, h.Rules = "m", []string{"small"}, []ProxyRule{Allow("POST /v1/responses").Max(9), Deny("/v1/models")}
+		}),
+		proxied(), Service{Name: "bot", User: "ops", Exec: "/bin/bot"}, Service{Name: "web", User: "shop", Exec: "/bin/web"},
+	)
+	p := compiled(t, s, nil)
+	want := []wire.Proxy{{
+		Name: "codex", Port: 8100, Upstream: "https://api.openai.com", Header: "Authorization", Prefix: "Bearer ", Requests: 200, Models: []string{"m", "small"},
+		Rules: []wire.Rule{
+			{Method: "POST", Path: "/v1/responses"}, {Method: "POST", Path: "/v1/responses/compact"}, {Method: "GET", Path: "/v1/models"},
+			{Method: "POST", Path: "/v1/responses", Requests: 9}, {Path: "/v1/models", Deny: true},
+		},
+	}, {
+		Name: "github", Port: 8101, Upstream: "https://api.example.com", Header: "Authorization", Prefix: "Bearer ", Requests: 200, Users: []string{"ops"},
+		Rules: []wire.Rule{{Method: "GET", Path: "/repos/*"}},
+	}}
+	if !reflect.DeepEqual(p.Proxies, want) {
+		t.Errorf("got  %+v\nwant %+v", p.Proxies, want)
+	}
+	text, _ := json.Marshal(p)
+	if strings.Contains(string(text), "sk-secret") {
+		t.Error("the key is in the plan")
+	}
+	for _, st := range p.Stages[2].Steps {
+		if f := st.File; f != nil && strings.HasSuffix(f.Path, ".service") {
+			if has := strings.Contains(string(f.Data), "EnvironmentFile=/run/proxy/ops.env\n"); has != strings.HasSuffix(f.Path, "bot.service") {
+				t.Errorf("%s reads the variables of ops: %v", f.Path, has)
+			}
+		}
+	}
+}
+
+type leaky struct{ harness.Codex }
+
+func (l leaky) Configure(j harness.Job) (harness.Config, error) {
+	c, err := l.Codex.Configure(j)
+	c.Args = append(c.Args, "--key="+harness.Placeholder)
+	return c, err
+}
+
+func TestTokenStaysOffCommandLines(t *testing.T) {
+	err := base(coder(func(h *Harness) { h.Agent, h.Model = leaky{harness.Codex{Version: "1.2.3"}}, "m" })).Check()
+	if err == nil || !strings.Contains(err.Error(), "belongs in Env") {
+		t.Errorf("got %v", err)
 	}
 }

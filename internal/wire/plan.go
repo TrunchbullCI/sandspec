@@ -66,6 +66,10 @@ type Exec struct {
 	Kind string `json:"kind,omitempty"`
 	// Timeout kills the command. Zero means no limit.
 	Timeout time.Duration `json:"timeout,omitempty"`
+	// Token works for Proxy, as User, for as long as the command runs. Env
+	// has it too.
+	Token string `json:"token,omitempty"`
+	Proxy string `json:"proxy,omitempty"`
 }
 
 // File is a file, a directory or a symbolic link.
@@ -146,23 +150,63 @@ type Connection struct {
 	Name     string    `json:"name,omitempty"`
 	Allowed  bool      `json:"allowed"`
 	Reason   string    `json:"reason,omitempty"`
+	// These are set for requests to a proxy.
+	Method string `json:"method,omitempty"`
+	User   string `json:"user,omitempty"`
+	Rule   string `json:"rule,omitempty"` // that allowed it
 }
 
-// Proxy adds a key to requests for one provider.
+// Proxy stands for one outside service and adds a key to its requests.
 type Proxy struct {
-	Port int `json:"port"` // on the gateway
-	// Upstream is the provider's base address.
+	Name string `json:"name"`
+	Port int    `json:"port"` // on the gateway
+	// Upstream is the service's base address.
 	Upstream string `json:"upstream"`
-	// Paths are the only ones forwarded.
-	Paths []string `json:"paths"`
+	Rules    []Rule `json:"rules"`
 	// Header carries Prefix and the key.
 	Header string `json:"header"`
 	Prefix string `json:"prefix,omitempty"`
-	// Requests is the most that are forwarded in one attempt.
+	// Requests is the most that are forwarded until the next reset.
 	Requests int `json:"requests"`
+	// Models are the only ones a request may name. Without any, requests
+	// are not read.
+	Models []string `json:"models,omitempty"`
+	// Users get a token when the sandbox starts. A harness gets one for each
+	// run instead.
+	Users []string `json:"users,omitempty"`
 	// Key is sent separately from the cached plan and never written to disk.
 	Key string `json:"key,omitempty"`
 }
+
+// Rule allows or refuses requests by method and path.
+type Rule struct {
+	Method string `json:"method,omitempty"` // any when empty
+	// Path is plain. A * is one part of it, or everything below at the end.
+	Path     string `json:"path"`
+	Deny     bool   `json:"deny,omitempty"`
+	Requests int    `json:"requests,omitempty"` // no limit of its own when 0
+}
+
+func (r Rule) String() string {
+	s := "Allow "
+	if r.Deny {
+		s = "Deny "
+	}
+	if r.Method != "" {
+		s += r.Method + " "
+	}
+	return s + r.Path
+}
+
+// ProxyRules replaces the rules of one proxy.
+type ProxyRules struct {
+	Name  string `json:"name"`
+	Rules []Rule `json:"rules"`
+}
+
+// AccessDir holds a file for each user of a proxy, with its address and token
+// as variables.
+const AccessDir = "/run/proxy"
 
 // Addresses on the sandbox's only link.
 const (
@@ -174,12 +218,12 @@ const (
 
 // Info describes the machine and the sandbox on it.
 type Info struct {
-	Version  string      `json:"version"`
-	Arch     string      `json:"arch"`
-	Kernel   string      `json:"kernel"`
-	Expires  time.Time   `json:"expires"`
-	Sandbox  string      `json:"sandbox,omitempty"`  // name of the running one
-	Requests map[int]int `json:"requests,omitempty"` // forwarded, by proxy port
+	Version  string         `json:"version"`
+	Arch     string         `json:"arch"`
+	Kernel   string         `json:"kernel"`
+	Expires  time.Time      `json:"expires"`
+	Sandbox  string         `json:"sandbox,omitempty"`  // name of the running one
+	Requests map[string]int `json:"requests,omitempty"` // forwarded by each proxy
 }
 
 // Ready describes a sandbox that matches its declaration.

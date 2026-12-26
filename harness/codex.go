@@ -27,11 +27,12 @@ func (c Codex) Install(arch string) (Package, error) {
 	}, err
 }
 
-func (Codex) Provider(string) (Provider, error) {
+func (Codex) Provider(model string) (Provider, error) {
 	return Provider{
 		Upstream: "https://api.openai.com",
-		Paths:    []string{"/v1/responses", "/v1/responses/compact", "/v1/models"},
+		Requests: []string{"POST /v1/responses", "POST /v1/responses/compact", "GET /v1/models"},
 		Header:   "Authorization", Prefix: "Bearer ",
+		Model: model,
 	}, nil
 }
 
@@ -60,9 +61,7 @@ func (Codex) Configure(j Job) (Config, error) {
 		data, _ := json.Marshal(v) // TOML strings and arrays read the same
 		return string(data)
 	}
-	if j.Model != "" {
-		fmt.Fprintf(&b, "model = %s\n", q(j.Model))
-	}
+	fmt.Fprintf(&b, "model = %s\n", q(j.Model))
 	fmt.Fprintf(&b, "model_provider = \"simbox\"\nweb_search = \"disabled\"\ncheck_for_update_on_startup = false\n")
 	fmt.Fprintf(&b, "\n[analytics]\nenabled = false\n")
 	fmt.Fprintf(&b, "\n[model_providers.simbox]\nname = \"simbox\"\nbase_url = %s\nenv_key = \"SIMBOX_KEY\"\nwire_api = \"responses\"\nsupports_websockets = false\n", q(j.Proxy+"/v1"))

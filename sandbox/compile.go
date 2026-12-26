@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"example.com/simulation-go/harness"
+	"example.com/simulation-go/internal/proxy"
 	"example.com/simulation-go/internal/wire"
 )
 
@@ -101,6 +103,9 @@ func (s *spec) compile(arch string, lock lockSet) (*wire.Plan, error) {
 	}
 	content, err := s.content(p)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.addProxies(p); err != nil {
 		return nil, err
 	}
 	p.Stages = []wire.Stage{s.system(lock), accounts, content}
@@ -406,7 +411,7 @@ func (s *spec) content(p *wire.Plan) (wire.Stage, error) {
 	}
 	var enable []string
 	for _, v := range s.services {
-		add(file("/etc/systemd/system/"+v.Name+".service", v.unit()))
+		add(file("/etc/systemd/system/"+v.Name+".service", v.unit(s.access(cmpOr(v.User, "root"))...)))
 		if !v.Disabled && !slices.ContainsFunc(s.timers, func(t Timer) bool { return t.Name == v.Name }) {
 			enable = append(enable, v.Name+".service")
 		}
@@ -448,7 +453,7 @@ func unitNames(names []string) string {
 
 func seconds(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), 'f', -1, 64) + "s" }
 
-func (v Service) unit() string {
+func (v Service) unit(envFiles ...string) string {
 	var b strings.Builder
 	line := func(key, value string) {
 		if value != "" {
@@ -469,6 +474,9 @@ func (v Service) unit() string {
 		line("Environment", unitQuote(k+"="+v.Env[k]))
 	}
 	line("EnvironmentFile", v.EnvFile)
+	for _, f := range envFiles {
+		line("EnvironmentFile", f)
+	}
 	line("Restart", v.Restart)
 	if v.RestartDelay > 0 {
 		line("RestartSec", seconds(v.RestartDelay))
@@ -530,7 +538,7 @@ func (s *spec) polkit(agents []string) string {
 func (s *spec) job(i int, h Harness) (harness.Job, error) {
 	pkg, err := h.Agent.Install("amd64") // only for the program's path
 	return harness.Job{
-		Home: s.home(h.User), Dir: h.Dir, Context: h.Context, Goal: h.Goal, Model: h.Model,
+		Home: s.home(h.User), Dir: h.Dir, Context: h.Context, Goal: h.Goal, Model: h.Model, OtherModels: h.OtherModels,
 		Skills: h.Skills, MCP: h.MCP, Tools: h.Tools, MaxTurns: h.MaxTurns,
 		Proxy: fmt.Sprintf("http://%s:%d", wire.Gateway, proxyPort+i), Program: pkg.Program,
 	}, err
@@ -543,6 +551,9 @@ func (s *spec) harnessFiles(p *wire.Plan, i int, h Harness, add func(...wire.Ste
 	}
 	c, err := h.Agent.Configure(job)
 	if err != nil {
+		return fmt.Errorf("Harness %s: %w", h.Agent.Name(), err)
+	}
+	if err := checkPlaceholder(c); err != nil {
 		return fmt.Errorf("Harness %s: %w", h.Agent.Name(), err)
 	}
 	made := map[string]bool{job.Home: true}
@@ -564,17 +575,94 @@ func (s *spec) harnessFiles(p *wire.Plan, i int, h Harness, add func(...wire.Ste
 		}
 		add(st)
 	}
-	requests := h.MaxRequests
-	if requests == 0 {
-		requests = 200
-	}
-	to, err := h.Agent.Provider(h.Model)
+	to, rules, err := h.access(h.Rules)
 	if err != nil {
 		return fmt.Errorf("Harness %s: %w", h.Agent.Name(), err)
 	}
 	p.Proxies = append(p.Proxies, wire.Proxy{
-		Port: proxyPort + i, Upstream: cmpOr(h.Upstream, to.Upstream), Paths: to.Paths, Header: to.Header, Prefix: to.Prefix, Requests: requests,
+		Name: h.Agent.Name(), Port: proxyPort + i, Upstream: cmpOr(h.Upstream, to.Upstream), Rules: rules,
+		Header: to.Header, Prefix: to.Prefix, Requests: requests(h.MaxRequests), Models: append([]string{to.Model}, h.OtherModels...),
 	})
+	return nil
+}
+
+func requests(limit int) int {
+	if limit == 0 {
+		return 200
+	}
+	return limit
+}
+
+// checkPlaceholder makes sure that a harness gets its token, and in a place
+// that other users cannot read.
+func checkPlaceholder(c harness.Config) error {
+	has := func(s string) bool { return strings.Contains(s, harness.Placeholder) }
+	if slices.ContainsFunc(c.Args, has) || slices.ContainsFunc(c.Files, func(f harness.File) bool { return has(string(f.Data)) }) {
+		return errors.New("harness.Placeholder belongs in Env, because others can read arguments and files")
+	}
+	if !slices.ContainsFunc(slices.Collect(maps.Values(c.Env)), has) {
+		return errors.New("Env needs harness.Placeholder in place of the key")
+	}
+	return nil
+}
+
+// access combines what a harness needs with more rules, and refuses rules
+// that would leave it without a model.
+func (h Harness) access(more []ProxyRule) (harness.Provider, []wire.Rule, error) {
+	to, err := h.Agent.Provider(h.Model)
+	if err != nil {
+		return to, nil, err
+	}
+	if len(to.Requests) == 0 {
+		return to, nil, errors.New("its Provider lists no Requests")
+	}
+	var rules []ProxyRule
+	for _, r := range to.Requests {
+		rules = append(rules, Allow(r))
+	}
+	all, err := wireRules(append(rules, more...))
+	return to, all, err
+}
+
+func wireRules(rules []ProxyRule) ([]wire.Rule, error) {
+	var all []wire.Rule
+	var errs []error
+	for _, r := range rules {
+		w, err := proxy.Parse(r.pattern)
+		w.Deny = r.deny
+		if r.max != nil {
+			w.Requests = *r.max
+			if r.deny || *r.max < 1 {
+				err = errors.Join(err, fmt.Errorf("%s: Max is for Allow and at least 1", w))
+			}
+		}
+		all, errs = append(all, w), append(errs, err)
+	}
+	return all, errors.Join(errs...)
+}
+
+// access is the file with the variables of a user's proxies, if there are any.
+func (s *spec) access(user string) []string {
+	if slices.ContainsFunc(s.proxies, func(p Proxy) bool { return slices.Contains(p.Users, user) }) {
+		return []string{wire.AccessDir + "/" + user + ".env"}
+	}
+	return nil
+}
+
+func (s *spec) addProxies(p *wire.Plan) error {
+	for i, x := range s.proxies {
+		rules, err := wireRules(x.Rules)
+		if err != nil {
+			return fmt.Errorf("Proxy %s: %w", x.Name, err)
+		}
+		if x.Header == "" {
+			x.Header, x.Prefix = "Authorization", "Bearer "
+		}
+		p.Proxies = append(p.Proxies, wire.Proxy{
+			Name: x.Name, Port: proxyPort + len(s.harnesses) + i, Upstream: x.Upstream, Rules: rules,
+			Header: x.Header, Prefix: x.Prefix, Requests: requests(x.MaxRequests), Users: x.Users,
+		})
+	}
 	return nil
 }
 

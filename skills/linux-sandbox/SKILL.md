@@ -84,8 +84,15 @@ Things that go wrong most often:
 - **Pi's `Model` starts with a provider**: `anthropic/claude-sonnet-5-6`,
   `openai/...` or `openrouter/...`. `Key` has to be a key of that provider. See
   `examples/pi` in the checkout.
-- **Set `Model`** to the one you propose, and name it in the question of step 4.
-  Without it the harness picks its own default.
+- **`Model` is required**, as a full name and not an alias such as `opus`. Name it in
+  the question of step 4. The key works for no other model. If the task needs a
+  smaller one for subagents, add it to `OtherModels`.
+- **An outside API with a key goes through a `sandbox.Proxy`**, never into a `File` or
+  `Env`, and its domain does not belong in `Network.Allow`. Name the `Users` and allow
+  only what the task needs, such as `sandbox.Allow("GET /repos/acme/shop/*")`. In the
+  sandbox a proxy named `github` is `$GITHUB_URL` with `$GITHUB_TOKEN`; tell the agent
+  so in `Context`. To take the service away during a scenario use
+  `sim.ChangeProxy("github")`.
 - **A scheduled job is two items with one name:** a `Timer` and a `Service` with
   `Type: "oneshot"` and `Disabled: true`. A `Permission` to start it lets the agent
   try its repair. Grade by running the job again on new data.

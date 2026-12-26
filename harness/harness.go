@@ -17,7 +17,8 @@ type Agent interface {
 	// Configure returns the files the agent reads and the command that runs
 	// it once.
 	Configure(Job) (Config, error)
-	// Provider is where its requests for a model go.
+	// Provider is where its requests for a model go. It fails for a name
+	// that does not say exactly which model that is.
 	Provider(model string) (Provider, error)
 	// Summary reads the result of a run from its standard output.
 	Summary(stdout []byte) Summary
@@ -37,17 +38,19 @@ type Package struct {
 
 // Job is what one run needs to know.
 type Job struct {
-	Home     string // of the user
-	Dir      string
-	Context  string
-	Goal     string
-	Model    string
-	Skills   fs.FS
-	MCP      []MCPServer
-	Tools    []string
-	MaxTurns int
-	Proxy    string // base address that stands for the provider
-	Program  string
+	Home    string // of the user
+	Dir     string
+	Context string
+	Goal    string
+	Model   string
+	// OtherModels may be used as well as Model.
+	OtherModels []string
+	Skills      fs.FS
+	MCP         []MCPServer
+	Tools       []string
+	MaxTurns    int
+	Proxy       string // base address that stands for the provider
+	Program     string
 }
 
 // MCPServer is a server that runs inside the sandbox as the agent.
@@ -61,7 +64,7 @@ type MCPServer struct {
 type Config struct {
 	Files []File
 	Args  []string
-	Env   map[string]string
+	Env   map[string]string // one of them has Placeholder as the key
 	Input []byte
 }
 
@@ -76,7 +79,8 @@ type File struct {
 // Provider is a model API.
 type Provider struct {
 	Upstream string   // such as "https://api.anthropic.com"
-	Paths    []string // the only ones the agent needs
+	Requests []string // the only ones the agent needs, such as "POST /v1/messages"; the first is where models answer
+	Model    string   // its name in requests
 	Header   string   // carries the key
 	Prefix   string   // before the key
 }
@@ -92,7 +96,8 @@ type Summary struct {
 	CostUSD      float64 `json:"cost_usd,omitempty"` // zero when the agent does not say
 }
 
-// Placeholder stands for the key inside the sandbox.
+// Placeholder stands for the key in [Config].Env. When the agent starts, a
+// token takes its place that works for this one run and only with the proxy.
 const Placeholder = "added-outside-the-sandbox"
 
 // Key finds an API key when a sandbox starts. It is kept in memory outside the

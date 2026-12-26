@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -37,15 +38,17 @@ type piProvider struct {
 
 var piProviders = map[string]piProvider{
 	"anthropic": {Provider{
-		Upstream: "https://api.anthropic.com", Paths: []string{"/v1/messages"}, Header: "X-Api-Key",
+		Upstream: "https://api.anthropic.com", Requests: []string{"POST /v1/messages"}, Header: "X-Api-Key",
 	}, "ANTHROPIC_API_KEY", ""},
 	"openai": {Provider{
-		Upstream: "https://api.openai.com", Paths: []string{"/v1/responses"}, Header: "Authorization", Prefix: "Bearer ",
+		Upstream: "https://api.openai.com", Requests: []string{"POST /v1/responses"}, Header: "Authorization", Prefix: "Bearer ",
 	}, "OPENAI_API_KEY", "/v1"},
 	"openrouter": {Provider{
-		Upstream: "https://openrouter.ai", Paths: []string{"/api/v1/chat/completions", "/api/v1/messages"}, Header: "Authorization", Prefix: "Bearer ",
+		Upstream: "https://openrouter.ai", Requests: []string{"POST /api/v1/chat/completions"}, Header: "Authorization", Prefix: "Bearer ",
 	}, "OPENROUTER_API_KEY", "/api/v1"},
 }
+
+var piThinking = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 func piModel(model string) (name string, p piProvider, err error) {
 	name, id, _ := strings.Cut(model, "/")
@@ -56,7 +59,12 @@ func piModel(model string) (name string, p piProvider, err error) {
 	// Pi speaks Anthropic's protocol to Claude on OpenRouter, and then adds
 	// the version to the path itself.
 	if name == "openrouter" && strings.HasPrefix(strings.TrimPrefix(id, "~"), "anthropic/") && !strings.Contains(id, ":batch") {
-		p.base = "/api"
+		p.base, p.Requests = "/api", []string{"POST /api/v1/messages"}
+	}
+	// A thinking level is Pi's own and not part of the name.
+	p.Model = id
+	if at := strings.LastIndex(id, ":"); at > 0 && slices.Contains(piThinking, id[at+1:]) {
+		p.Model = id[:at]
 	}
 	return name, p, nil
 }

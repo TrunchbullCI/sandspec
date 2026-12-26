@@ -3,16 +3,19 @@ package box
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +25,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"example.com/simulation-go/backend"
+	"example.com/simulation-go/internal/proxy"
 	"example.com/simulation-go/internal/wire"
 )
 
@@ -39,6 +43,8 @@ type system struct {
 	control *os.File
 	console *tail
 	gateway *gateway
+	proxies []*proxy.Proxy
+	access  map[string]map[string]string
 	disk    string
 	runs    int
 	restore []func()
@@ -78,6 +84,8 @@ type bootSetup struct {
 	Tmpfs []wire.Tmpfs
 	// Sysctls are set from inside, where the namespaces are the sandbox's.
 	Sysctls map[string]string
+	// Access is what each user of a proxy has to know.
+	Access map[string]map[string]string
 }
 
 // boot starts systemd on a clean copy of the layers.
@@ -110,10 +118,13 @@ func (d *daemon) boot(ctx context.Context, p *wire.Plan, lower []string) (s *sys
 	if err := s.rememberSysctls(); err != nil {
 		return s, err
 	}
+	if err := s.openProxies(d.connections); err != nil {
+		return s, err
+	}
 	if err := s.fork(d.forker); err != nil {
 		return s, err
 	}
-	if err := json.NewEncoder(s.control).Encode(bootSetup{Name: p.Name, Lower: lower, Disk: s.disk, Tmpfs: p.Tmpfs, Sysctls: p.Sysctls}); err != nil {
+	if err := json.NewEncoder(s.control).Encode(bootSetup{Name: p.Name, Lower: lower, Disk: s.disk, Tmpfs: p.Tmpfs, Sysctls: p.Sysctls, Access: s.access}); err != nil {
 		return s, err
 	}
 	if err := s.await("mounted"); err != nil {
@@ -124,7 +135,7 @@ func (d *daemon) boot(ctx context.Context, p *wire.Plan, lower []string) (s *sys
 		return s, err
 	}
 	defer netns.Close()
-	if s.gateway, err = newGateway(netns, p, d.connections); err != nil {
+	if s.gateway, err = newGateway(netns, p, s.proxies, d.connections); err != nil {
 		return s, protectionError(backend.Network, err)
 	}
 	if err := inNamespace(netns, func() error { return writeSysctls(p.Sysctls, true) }); err != nil {
@@ -137,6 +148,49 @@ func (d *daemon) boot(ctx context.Context, p *wire.Plan, lower []string) (s *sys
 		return s, err
 	}
 	return s, s.waitForServices(ctx)
+}
+
+// openProxies prepares the declared proxies and gives their users tokens,
+// which are new each time the sandbox starts.
+func (s *system) openProxies(log *feed) error {
+	s.access = map[string]map[string]string{}
+	for _, declared := range s.plan.Proxies {
+		x, err := proxy.New(declared, func(c wire.Connection) { log.add(c) })
+		if err != nil {
+			return err
+		}
+		s.proxies = append(s.proxies, x)
+		name := strings.ToUpper(strings.ReplaceAll(declared.Name, "-", "_"))
+		for _, user := range declared.Users {
+			token := rand.Text()
+			x.Grant(token, user)
+			if s.access[user] == nil {
+				s.access[user] = map[string]string{}
+			}
+			s.access[user][name+"_URL"] = fmt.Sprintf("http://%s:%d", wire.Gateway, declared.Port)
+			s.access[user][name+"_TOKEN"] = token
+		}
+	}
+	return nil
+}
+
+func (s *system) proxy(name string) (*proxy.Proxy, error) {
+	for _, x := range s.proxies {
+		if x.Name == name {
+			return x, nil
+		}
+	}
+	return nil, fmt.Errorf("there is no proxy %q", name)
+}
+
+// env is what every command of a user gets.
+func (s *system) env(user string) map[string]string {
+	all := maps.Clone(s.access[user])
+	if all == nil {
+		all = map[string]string{}
+	}
+	maps.Copy(all, s.plan.Env)
+	return all
 }
 
 // makeDisk creates the filesystem that takes everything the sandbox writes.
@@ -437,7 +491,32 @@ func (b *bootSetup) build() error {
 			return fmt.Errorf("tmpfs %s: %w", t.Path, err)
 		}
 	}
+	if err := writeAccess(b.Access); err != nil {
+		return err
+	}
 	return unix.Sethostname([]byte(b.Name))
+}
+
+// writeAccess leaves each user's variables in a file only that user can read.
+func writeAccess(access map[string]map[string]string) error {
+	if err := os.MkdirAll(wire.AccessDir, 0o755); err != nil {
+		return err
+	}
+	for user, vars := range access {
+		var text strings.Builder
+		for _, k := range slices.Sorted(maps.Keys(vars)) {
+			fmt.Fprintf(&text, "%s=%s\n", k, vars[k])
+		}
+		uid, _, err := owner(user, "")
+		if err != nil {
+			return err
+		}
+		name := filepath.Join(wire.AccessDir, user+".env")
+		if err := errors.Join(os.WriteFile(name, []byte(text.String()), 0o400), os.Chown(name, uid, -1)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func mountTmpfs(t wire.Tmpfs) error {

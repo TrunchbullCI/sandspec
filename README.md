@@ -73,6 +73,40 @@ A declaration is never applied to the machine you run the commands on. `simbox
 list` and `simbox down --all` (`go tool simbox`)
 touch only what this tool created.
 
+## Proxies
+
+A `Proxy` lets chosen users call one outside service while the network stays closed.
+It runs outside the sandbox and adds the key there.
+
+```go
+sandbox.Proxy{
+	Name: "github", Upstream: "https://api.github.com", Users: []string{"ops"},
+	Key: harness.KeyFromEnv("GITHUB_TOKEN"), // leave it out for a service without one
+	Rules: []sandbox.ProxyRule{
+		sandbox.Allow("GET /repos/acme/shop/*"),
+		sandbox.Allow("POST /repos/acme/shop/issues").Max(5),
+		sandbox.Deny("/repos/acme/shop/secrets/*"),
+	},
+	MaxRequests: 50,
+}
+```
+
+A request is forwarded if a rule allows it, no rule denies it, and there is room in
+the limit of every rule that allows it. The order of rules does not matter.
+
+- Commands that run as `ops`, and services with `User: "ops"`, have `GITHUB_URL` and
+  `GITHUB_TOKEN`. The same variables are in `/run/proxy/ops.env`, which only `ops`
+  can read. The token is made for that user and works only here:
+  `curl -H "Authorization: Bearer $GITHUB_TOKEN" "$GITHUB_URL/repos/acme/shop/pulls"`.
+- Rules see the method and the path, not the query or the body. A path that servers
+  could read in two ways is refused: `..`, `//`, or an encoded `/`, `\`, `;` or `%`.
+  APIs that need `%2F` in a path do not work.
+- WebSockets are not forwarded, and redirects go back to the caller.
+- `Live.SetProxyRules` and `sim.ChangeProxy` replace the rules during a run. `Cut` and
+  `SetNetwork` do not touch proxies.
+- A harness has such a proxy for its model. `Harness.Rules` can make it stricter.
+- `logs --network` shows each request, who made it and the rule that decided.
+
 ## Threat model
 
 What it protects: an evaluation from the agent it evaluates. The agent
@@ -82,8 +116,11 @@ What it protects: an evaluation from the agent it evaluates. The agent
   service whose program or settings it could write;
 - cannot see the helper, API keys, answers or the grader, which are outside its
   filesystem and process namespace;
-- reaches only what `Network` declares. Its only link leads to a network stack in
-  the helper, which also answers DNS and logs every attempt;
+- reaches only what `Network` and `Proxy` declare. Its only link leads to a network
+  stack in the helper, which also answers DNS and logs every attempt;
+- can use the harness's API key only through the proxy, while the harness runs, for
+  the declared `Model` and `OtherModels`. Other users and services cannot use it, and
+  nobody can before or after the run;
 - is held to limits on memory, CPU, processes and disk, and is killed with
   everything it started.
 
@@ -98,6 +135,11 @@ What it does not protect against:
   the agent sends it.
 - **Files and secrets you declare inside.** An agent that may change a service's
   code can read whatever that service can read.
+- **Extra model calls during a run.** The harness's shell commands run as the same
+  user, so an agent can read the token of its own run and make calls itself. They
+  count like any other: `MaxRequests`, `Timeout` and the declared models limit them.
+- **Whoever takes over a user of a `Proxy`.** An agent that can change a service's
+  code can use that service's proxies.
 - **Prompts and code sent to a model provider.** A harness sends what it reads.
 - **The person who declares.** `Run`, events and graders run as root in the
   sandbox, and graders run in your own program.

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -27,11 +28,19 @@ func (c ClaudeCode) Install(arch string) (Package, error) {
 	}, err
 }
 
-func (ClaudeCode) Provider(string) (Provider, error) {
+// claudeFamilies are names for whatever model is current.
+var claudeFamilies = []string{"sonnet", "opus", "haiku", "fable"}
+
+func (ClaudeCode) Provider(model string) (Provider, error) {
+	name := strings.TrimSuffix(model, "[1m]") // asks for the larger context
+	if slices.Contains(append([]string{"", "default", "best", "opusplan"}, claudeFamilies...), name) {
+		return Provider{}, fmt.Errorf("Model must be a full name such as claude-sonnet-5-6, not %q, which changes over time", model)
+	}
 	return Provider{
 		Upstream: "https://api.anthropic.com",
-		Paths:    []string{"/v1/messages", "/v1/messages/count_tokens"},
+		Requests: []string{"POST /v1/messages", "POST /v1/messages/count_tokens"},
 		Header:   "X-Api-Key",
+		Model:    name,
 	}, nil
 }
 
@@ -45,11 +54,20 @@ func (ClaudeCode) Configure(j Job) (Config, error) {
 		Env: map[string]string{
 			"ANTHROPIC_BASE_URL": j.Proxy, "ANTHROPIC_API_KEY": Placeholder,
 			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_UPDATES": "1",
+			// A run is about the declared model. It fails rather than go on
+			// with another one.
+			"CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1", "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1",
 		},
 		Input: []byte(j.Goal),
 	}
-	if j.Model != "" {
-		c.Args = append(c.Args, "--model", j.Model)
+	c.Args = append(c.Args, "--model", j.Model)
+	// It asks for a family by name for small jobs and for subagents.
+	for _, family := range claudeFamilies {
+		use := j.Model
+		if i := slices.IndexFunc(j.OtherModels, func(m string) bool { return strings.Contains(m, family) }); i >= 0 && !strings.Contains(j.Model, family) {
+			use = j.OtherModels[i]
+		}
+		c.Env["ANTHROPIC_DEFAULT_"+strings.ToUpper(family)+"_MODEL"] = use
 	}
 	if j.MaxTurns > 0 {
 		c.Args = append(c.Args, "--max-turns", strconv.Itoa(j.MaxTurns))

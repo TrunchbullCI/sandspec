@@ -147,6 +147,12 @@ func ChangeNetwork(n sandbox.Network) Do {
 	return func(ctx context.Context, l *sandbox.Live) error { return l.SetNetwork(ctx, n) }
 }
 
+// ChangeProxy replaces the rules of a proxy or of a harness, as
+// [sandbox.Live.SetProxyRules] does. sandbox.Deny("/*") takes the service away.
+func ChangeProxy(name string, rules ...sandbox.ProxyRule) Do {
+	return func(ctx context.Context, l *sandbox.Live) error { return l.SetProxyRules(ctx, name, rules...) }
+}
+
 // Traffic is a burst of web requests from outside.
 type Traffic struct {
 	Port     int

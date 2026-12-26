@@ -35,6 +35,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
 
+	"example.com/simulation-go/internal/proxy"
 	"example.com/simulation-go/internal/wire"
 )
 
@@ -65,8 +66,6 @@ type gateway struct {
 	names []string // the stand-in address of names[i] is standInBase+1+i
 	live  map[io.Closer]target
 	seen  map[string]time.Time
-
-	proxies []*proxy
 }
 
 // target is where a connection wants to go.
@@ -77,7 +76,7 @@ type target struct {
 	name     string
 }
 
-func newGateway(ns *os.File, p *wire.Plan, log *feed) (*gateway, error) {
+func newGateway(ns *os.File, p *wire.Plan, proxies []*proxy.Proxy, log *feed) (*gateway, error) {
 	g := &gateway{log: log, live: map[io.Closer]target{}, seen: map[string]time.Time{}}
 	g.ctx, g.stop = context.WithCancel(context.Background())
 	rules := p.Network
@@ -135,14 +134,12 @@ func newGateway(ns *os.File, p *wire.Plan, log *feed) (*gateway, error) {
 		return nil, err
 	}
 	g.work.Go(func() { g.serveDNS(dns) })
-	for _, declared := range p.Proxies {
-		l, err := gonet.ListenTCP(g.stack, *g.address(declared.Port), ipv4.ProtocolNumber)
+	for _, px := range proxies {
+		l, err := gonet.ListenTCP(g.stack, *g.address(px.Port), ipv4.ProtocolNumber)
 		if err != nil {
 			g.close()
 			return nil, err
 		}
-		px := newProxy(declared, log)
-		g.proxies = append(g.proxies, px)
 		server := &http.Server{Handler: px}
 		context.AfterFunc(g.ctx, func() { server.Close() })
 		go server.Serve(l)
