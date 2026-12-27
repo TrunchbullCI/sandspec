@@ -9,7 +9,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"example.com/simulation-go/backend"
+	"github.com/TrunchbullCI/sandspec/backend"
 )
 
 func platform(string) bool { return false }

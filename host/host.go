@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"example.com/simulation-go/sandbox"
+	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
 // VM is a machine a sandbox can run on.
@@ -58,7 +58,7 @@ type Entry struct {
 }
 
 const (
-	helperPackage = "example.com/simulation-go/cmd/simbox"
+	helperPackage = "github.com/TrunchbullCI/sandspec/cmd/simbox"
 	remoteHelper  = "/usr/local/bin/simbox"
 )
 

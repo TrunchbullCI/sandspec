@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"example.com/simulation-go/harness"
-	"example.com/simulation-go/internal/proxy"
+	"github.com/TrunchbullCI/sandspec/harness"
+	"github.com/TrunchbullCI/sandspec/internal/proxy"
 )
 
 // rootGroups are groups whose members can become root.

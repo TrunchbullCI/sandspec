@@ -4,7 +4,7 @@ import (
 	"io/fs"
 	"time"
 
-	"example.com/simulation-go/harness"
+	"github.com/TrunchbullCI/sandspec/harness"
 )
 
 // Item is one part of a declaration. The functions and structs of this package

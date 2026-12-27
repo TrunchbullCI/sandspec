@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/simulation-go/host"
-	"example.com/simulation-go/sandbox"
+	"github.com/TrunchbullCI/sandspec/host"
+	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
 func vm(t *testing.T) host.VM {

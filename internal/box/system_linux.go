@@ -24,9 +24,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"example.com/simulation-go/backend"
-	"example.com/simulation-go/internal/proxy"
-	"example.com/simulation-go/internal/wire"
+	"github.com/TrunchbullCI/sandspec/backend"
+	"github.com/TrunchbullCI/sandspec/internal/proxy"
+	"github.com/TrunchbullCI/sandspec/internal/wire"
 )
 
 const (

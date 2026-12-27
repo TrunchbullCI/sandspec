@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"example.com/simulation-go/backend"
+	"github.com/TrunchbullCI/sandspec/backend"
 )
 
 // Init runs as the first process of a new sandbox, still as root. It builds

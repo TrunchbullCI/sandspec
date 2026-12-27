@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"example.com/simulation-go/harness"
-	"example.com/simulation-go/internal/proxy"
-	"example.com/simulation-go/internal/wire"
+	"github.com/TrunchbullCI/sandspec/harness"
+	"github.com/TrunchbullCI/sandspec/internal/proxy"
+	"github.com/TrunchbullCI/sandspec/internal/wire"
 )
 
 const proxyPort = 8100

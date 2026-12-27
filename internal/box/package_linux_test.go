@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/simulation-go/internal/wire"
+	"github.com/TrunchbullCI/sandspec/internal/wire"
 )
 
 func TestInstallFromRelease(t *testing.T) {

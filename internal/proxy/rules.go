@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"example.com/simulation-go/internal/wire"
+	"github.com/TrunchbullCI/sandspec/internal/wire"
 )
 
 // Split reads a path in the one plain way there is. Servers disagree about

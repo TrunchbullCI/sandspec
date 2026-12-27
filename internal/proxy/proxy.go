@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"example.com/simulation-go/internal/wire"
+	"github.com/TrunchbullCI/sandspec/internal/wire"
 )
 
 const (

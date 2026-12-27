@@ -20,9 +20,9 @@ import (
 	"sync"
 	"time"
 
-	"example.com/simulation-go/backend"
-	"example.com/simulation-go/harness"
-	"example.com/simulation-go/internal/wire"
+	"github.com/TrunchbullCI/sandspec/backend"
+	"github.com/TrunchbullCI/sandspec/harness"
+	"github.com/TrunchbullCI/sandspec/internal/wire"
 )
 
 // Options are choices of one run rather than of the declaration.

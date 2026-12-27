@@ -9,7 +9,7 @@ import (
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 
-	"example.com/simulation-go/backend"
+	"github.com/TrunchbullCI/sandspec/backend"
 )
 
 // installFilter applies Docker's default seccomp profile, for a process

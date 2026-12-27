@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	sim "example.com/simulation-go"
-	"example.com/simulation-go/cli"
-	"example.com/simulation-go/sandbox"
+	sim "github.com/TrunchbullCI/sandspec"
+	"github.com/TrunchbullCI/sandspec/cli"
+	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
 func main() { cli.Main(Shop, FixTheShop, KeepItUp) }

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	sim "example.com/simulation-go"
-	"example.com/simulation-go/host"
-	"example.com/simulation-go/sandbox"
+	sim "github.com/TrunchbullCI/sandspec"
+	"github.com/TrunchbullCI/sandspec/host"
+	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
 func machine(t *testing.T) host.VM {

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/simulation-go/harness"
-	"example.com/simulation-go/internal/wire"
+	"github.com/TrunchbullCI/sandspec/harness"
+	"github.com/TrunchbullCI/sandspec/internal/wire"
 )
 
 var agent = User{Name: "ops", Agent: true, Groups: []string{"team"}}

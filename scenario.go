@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"example.com/simulation-go/sandbox"
+	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
 // Scenario is a simulation in a declared sandbox: agents run commands in it

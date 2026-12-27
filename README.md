@@ -1,7 +1,6 @@
-# simulation-go
+# sandspec
 
-A Go library that declares a Linux sandbox and runs agents in it. The name and
-the module path `example.com/simulation-go` are placeholders.
+A Go library that declares a Linux sandbox and runs agents in it.
 
 You declare packages, users, files, systemd services, network rules and coding
 agents. The library sets the sandbox up as root on a throwaway VM and checks that
@@ -13,8 +12,8 @@ grade them.
 package main
 
 import (
-	"example.com/simulation-go/cli"
-	"example.com/simulation-go/sandbox"
+	"github.com/TrunchbullCI/sandspec/cli"
+	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
 var Web = sandbox.New("ubuntu:24.04",
@@ -53,12 +52,13 @@ go run . down
 - [skills/linux-sandbox](skills/linux-sandbox/SKILL.md) is a skill that lets a
   coding agent write and run declarations.
 
-To use it in a module of your own, before it is published:
+To use it in a module of your own, let Go fetch the private repository with your
+GitHub access (run `gh auth setup-git` once, or use an SSH `insteadOf` rule), then:
 
 ```sh
-go mod edit -replace example.com/simulation-go=/path/to/this/checkout -require example.com/simulation-go@v0.0.0
-go mod edit -tool example.com/simulation-go/cmd/simbox    # the helper for the VM is compiled from it
-go mod tidy
+export GOPRIVATE=github.com/TrunchbullCI/sandspec
+go get github.com/TrunchbullCI/sandspec@main
+go get -tool github.com/TrunchbullCI/sandspec/cmd/simbox@main    # the helper for the VM is compiled from it
 ```
 
 ## Hosts

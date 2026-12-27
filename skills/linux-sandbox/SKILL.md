@@ -34,15 +34,15 @@ cost.
 ### 1. Set up a module
 
 Needs Go 1.27.4 or newer (older ones from 1.21 download it), and for Fly the `fly` command, signed in (`fly auth
-whoami`). The library is not published, so point to a local checkout. This file is
+whoami`). The library is in a private repository, so point to a local checkout. This file is
 in it, at `skills/linux-sandbox/SKILL.md`.
 
 ```sh
 mkdir my-sandbox && cd my-sandbox && go mod init my-sandbox
 cp /path/to/checkout/skills/linux-sandbox/example/main.go .
-go mod edit -replace example.com/simulation-go=/path/to/checkout
-go mod edit -require example.com/simulation-go@v0.0.0
-go mod edit -tool example.com/simulation-go/cmd/simbox
+go mod edit -replace github.com/TrunchbullCI/sandspec=/path/to/checkout
+go mod edit -require github.com/TrunchbullCI/sandspec@v0.0.0
+go mod edit -tool github.com/TrunchbullCI/sandspec/cmd/simbox
 go mod tidy
 go run . check
 ```
@@ -54,8 +54,8 @@ is cached in the user's cache directory, under `simbox`.
 
 Change the copy of [example/main.go](example/main.go), a complete sandbox with a
 fault, a harness and a grader. For the exact fields run `go doc -all
-example.com/simulation-go/sandbox` in the module, and `go doc` for
-`example.com/simulation-go` and `.../harness`. Do not guess names.
+github.com/TrunchbullCI/sandspec/sandbox` in the module, and `go doc` for
+`github.com/TrunchbullCI/sandspec` and `.../harness`. Do not guess names.
 
 Things that go wrong most often:
 

@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"example.com/simulation-go/backend"
+	"github.com/TrunchbullCI/sandspec/backend"
 )
 
 func raceIn(mode Mode, agents ...Agent) Simulation[move, track] {

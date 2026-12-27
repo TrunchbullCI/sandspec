@@ -14,9 +14,9 @@ import (
 	"testing/fstest"
 	"time"
 
-	sim "example.com/simulation-go"
-	"example.com/simulation-go/harness"
-	"example.com/simulation-go/sandbox"
+	sim "github.com/TrunchbullCI/sandspec"
+	"github.com/TrunchbullCI/sandspec/harness"
+	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
 // These run the real programs against an API that follows a script. Nothing

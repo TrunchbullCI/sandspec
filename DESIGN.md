@@ -5,7 +5,7 @@ the sandbox contains: packages, users, files, systemd services, network rules,
 coding agents. The library sets it up as root on a throwaway VM and checks that
 it matches. Agents then work in it as ordinary users who cannot become root.
 
-Status: v0. The module path (`example.com/simulation-go`) is a placeholder.
+Status: v0. The API can still change.
 
 ## A whole sandbox
 

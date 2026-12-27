@@ -29,7 +29,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"example.com/simulation-go/internal/wire"
+	"github.com/TrunchbullCI/sandspec/internal/wire"
 )
 
 const (

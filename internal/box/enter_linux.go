@@ -19,8 +19,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"example.com/simulation-go/backend"
-	"example.com/simulation-go/internal/wire"
+	"github.com/TrunchbullCI/sandspec/backend"
+	"github.com/TrunchbullCI/sandspec/internal/wire"
 )
 
 // entry tells Enter what to become. The process is already inside.

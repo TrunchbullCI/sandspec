@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 
-	"example.com/simulation-go/cli"
+	"github.com/TrunchbullCI/sandspec/cli"
 )
 
 const usage = `usage: simbox doctor [-json]

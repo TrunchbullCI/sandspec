@@ -18,7 +18,7 @@ import (
 	"strconv"
 	"strings"
 
-	"example.com/simulation-go/backend"
+	"github.com/TrunchbullCI/sandspec/backend"
 )
 
 // Simulation declares everything about a simulation. A is the type of an

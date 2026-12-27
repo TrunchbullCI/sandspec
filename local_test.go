@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/simulation-go/backend"
+	"github.com/TrunchbullCI/sandspec/backend"
 )
 
 // localBackend runs processes without any isolation. It exists only in tests,

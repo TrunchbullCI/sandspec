@@ -23,8 +23,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	sim "example.com/simulation-go"
-	"example.com/simulation-go/backend"
+	sim "github.com/TrunchbullCI/sandspec"
+	"github.com/TrunchbullCI/sandspec/backend"
 )
 
 // roles are what this test binary does when it runs inside a sandbox.

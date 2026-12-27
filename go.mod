@@ -1,4 +1,4 @@
-module example.com/simulation-go
+module github.com/TrunchbullCI/sandspec
 
 go 1.27.4
 

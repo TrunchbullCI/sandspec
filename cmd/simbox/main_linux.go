@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"strings"
 
-	"example.com/simulation-go/internal/box"
+	"github.com/TrunchbullCI/sandspec/internal/box"
 )
 
 // The main goroutine keeps the main thread to itself. Other goroutines move

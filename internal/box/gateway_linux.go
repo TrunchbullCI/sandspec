@@ -35,8 +35,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
 
-	"example.com/simulation-go/internal/proxy"
-	"example.com/simulation-go/internal/wire"
+	"github.com/TrunchbullCI/sandspec/internal/proxy"
+	"github.com/TrunchbullCI/sandspec/internal/wire"
 )
 
 const (

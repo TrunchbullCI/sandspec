@@ -10,8 +10,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"example.com/simulation-go/backend"
-	"example.com/simulation-go/sandbox"
+	"github.com/TrunchbullCI/sandspec/backend"
+	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
 // Options are the choices of one run rather than of the simulation.

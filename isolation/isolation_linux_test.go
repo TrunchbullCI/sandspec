@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	sim "example.com/simulation-go"
-	"example.com/simulation-go/backend"
+	sim "github.com/TrunchbullCI/sandspec"
+	"github.com/TrunchbullCI/sandspec/backend"
 )
 
 func TestMain(m *testing.M) {

@@ -33,4 +33,4 @@ jobs:
         env:
           SIMBOX_TEST_HOST: ssh:runner@127.0.0.1
           SIMBOX_TEST_STUB: 127.0.0.1
-        run: go test ./e2e ./examples/shop -p 1 -v -timeout 25m
+        run: go test ./e2e ./examples/... ./skills/... -p 1 -v -timeout 25m

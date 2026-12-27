@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/simulation-go/harness"
-	"example.com/simulation-go/sandbox"
+	"github.com/TrunchbullCI/sandspec/harness"
+	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
 // scripted is a harness that runs a shell script with its token in KEY.

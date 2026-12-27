@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"example.com/simulation-go/backend"
+	"github.com/TrunchbullCI/sandspec/backend"
 )
 
 // verify reads back from the kernel what applies to the process that is about

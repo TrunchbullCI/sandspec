@@ -22,9 +22,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	sim "example.com/simulation-go"
-	"example.com/simulation-go/host"
-	"example.com/simulation-go/sandbox"
+	sim "github.com/TrunchbullCI/sandspec"
+	"github.com/TrunchbullCI/sandspec/host"
+	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
 const usage = `usage: %s <command> [flags]
