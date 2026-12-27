@@ -222,7 +222,6 @@ Resources:
           - Effect: Allow
             Principal: { Service: ecs-tasks.amazonaws.com }
             Action: sts:AssumeRole
-            Condition: { StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId } }
       Policies:
         - PolicyName: log
           PolicyDocument:
