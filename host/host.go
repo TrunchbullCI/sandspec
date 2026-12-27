@@ -4,6 +4,7 @@ package host
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -58,6 +59,24 @@ func Fresh(p Provider) (Cleaner, error) {
 		return limaCopies{p}, nil
 	}
 	return nil, fmt.Errorf("%s is a single machine, and every attempt needs a new VM; use fly, aws, gcp or lima", p.Name())
+}
+
+// Describe returns where a provider's VMs are and how big they are, or nothing
+// where that is not known.
+func Describe(p Provider) (region, size string) {
+	switch p := p.(type) {
+	case Fly:
+		size = cmp.Or(p.Size, flySize)
+		if p.Memory != 0 {
+			size += fmt.Sprintf(", %d MiB", p.Memory)
+		}
+		return cmp.Or(p.Region, flyRegion), size
+	case AWS:
+		return p.Region, p.size()
+	case GCP:
+		return p.Zone, p.size()
+	}
+	return "", ""
 }
 
 // Entry is one VM in a list.

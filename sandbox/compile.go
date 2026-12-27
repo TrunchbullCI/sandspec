@@ -588,7 +588,7 @@ func (s *spec) harnessFiles(p *wire.Plan, i int, h Harness, add func(...wire.Ste
 
 func requests(limit int) int {
 	if limit == 0 {
-		return 200
+		return DefaultMaxRequests
 	}
 	return limit
 }

@@ -234,6 +234,9 @@ type Info struct {
 	Expires  time.Time      `json:"expires"`
 	Sandbox  string         `json:"sandbox,omitempty"`  // name of the running one
 	Requests map[string]int `json:"requests,omitempty"` // forwarded by each proxy
+	// These logs were full, and their end is missing.
+	RunsCut        bool `json:"runs_cut,omitempty"`
+	ConnectionsCut bool `json:"connections_cut,omitempty"`
 }
 
 // Ready describes a sandbox that matches its declaration.
@@ -241,6 +244,8 @@ type Ready struct {
 	Base    string            `json:"base"` // with its digest
 	Arch    string            `json:"arch"`
 	Records map[string]string `json:"records,omitempty"`
+	// Tokens are those of the proxies' users, to keep them out of results.
+	Tokens []string `json:"tokens,omitempty"`
 	// Built counts the layers that were not cached.
 	Built    int             `json:"built"`
 	Build    time.Duration   `json:"build"`

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"time"
 )
 
 const logFormat = 1
@@ -55,6 +56,8 @@ type Event struct {
 	// WallMS is real time since the attempt began. Only wall-clock
 	// simulations record it, so other logs are identical between runs.
 	WallMS float64 `json:"wall_ms,omitempty"`
+
+	at time.Time // of every event, for the results of a scenario
 }
 
 // WriteTo writes the log as JSON lines: a header, then one line per event.

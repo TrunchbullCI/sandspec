@@ -132,6 +132,13 @@ repair   2 of 2  1.00        1.1s       -         -          -    -     0
 
 In Go this is `Scenario.Compare`, which also takes a `sim.Model` or an agent of yours.
 
+Everything about the comparison is written to a new folder, `--out DIR` or one named after
+the scenario and the time: grades, times, transcripts, connections, and a fingerprint of the
+source, so that you compare only results of the same scenario. [RESULTS.md](RESULTS.md)
+describes the files. API keys and the tokens made for a run are removed from all of them. Mark
+any other secret that you put in the sandbox with `sandbox.Secret(value)`. A secret that an
+agent has changed, for example by encoding it, is not found.
+
 ### More
 
 - [examples/shop](examples/shop/main.go) is a full example with two scenarios.
