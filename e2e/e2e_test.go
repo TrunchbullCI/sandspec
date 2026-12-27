@@ -1,6 +1,4 @@
-// Package e2e runs real sandboxes. SIMBOX_TEST_HOST says where: "lima", or
-// "ssh:user@host" for a throwaway machine, or "fly:name" for one that
-// "simbox" created.
+// Package e2e runs real sandboxes, on the machine that SIMBOX_TEST_HOST names.
 package e2e
 
 import (
@@ -13,30 +11,13 @@ import (
 	"time"
 
 	"github.com/TrunchbullCI/sandspec/host"
+	"github.com/TrunchbullCI/sandspec/internal/testhost"
 	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
 func vm(t *testing.T) host.VM {
 	t.Helper()
-	kind, name, _ := strings.Cut(os.Getenv("SIMBOX_TEST_HOST"), ":")
-	var v host.VM
-	var err error
-	switch kind {
-	case "":
-		t.Skip("set SIMBOX_TEST_HOST to run real sandboxes")
-	case "lima":
-		v, err = host.Lima{}.Create(t.Context(), "test", time.Hour, nil)
-	case "ssh":
-		v, err = host.SSH{Target: name, Throwaway: true}.Create(t.Context(), "test", time.Hour, nil)
-	case "fly":
-		v, err = host.Fly{}.Find(t.Context(), name)
-	default:
-		t.Fatalf("unknown SIMBOX_TEST_HOST %q", kind)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v
+	return testhost.VM(t, "test")
 }
 
 func up(t *testing.T, s *sandbox.Sandbox) *sandbox.Live {

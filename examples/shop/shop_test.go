@@ -9,30 +9,9 @@ import (
 	"time"
 
 	sim "github.com/TrunchbullCI/sandspec"
-	"github.com/TrunchbullCI/sandspec/host"
+	"github.com/TrunchbullCI/sandspec/internal/testhost"
 	"github.com/TrunchbullCI/sandspec/sandbox"
 )
-
-func machine(t *testing.T) host.VM {
-	t.Helper()
-	kind, name, _ := strings.Cut(os.Getenv("SIMBOX_TEST_HOST"), ":")
-	var vm host.VM
-	var err error
-	switch kind {
-	case "":
-		t.Skip("set SIMBOX_TEST_HOST to run real sandboxes")
-	case "lima":
-		vm, err = host.Lima{}.Create(t.Context(), "shop", time.Hour, nil)
-	case "ssh":
-		vm, err = host.SSH{Target: name, Throwaway: true}.Create(t.Context(), "shop", time.Hour, nil)
-	case "fly":
-		vm, err = host.Fly{}.Find(t.Context(), name)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return vm
-}
 
 // script is an agent that works through a list and then says it is done.
 func script(commands ...string) sim.Agent {
@@ -52,7 +31,7 @@ func play(t *testing.T, s sim.Scenario, a sim.Agent) sim.Attempt {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	r, err := s.Run(ctx, machine(t), sim.Options{Agents: map[string]sim.Agent{"operator": a}}, sandbox.Options{})
+	r, err := s.Run(ctx, testhost.VM(t, "shop"), sim.Options{Agents: map[string]sim.Agent{"operator": a}}, sandbox.Options{})
 	if r != nil && t.Failed() || err != nil {
 		if r != nil && len(r.Attempts) > 0 {
 			r.Attempts[0].Log.WriteTo(os.Stderr)

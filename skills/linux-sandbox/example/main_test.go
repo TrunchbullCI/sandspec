@@ -1,12 +1,10 @@
 package main
 
 import (
-	"os"
 	"testing"
-	"time"
 
 	sim "github.com/TrunchbullCI/sandspec"
-	"github.com/TrunchbullCI/sandspec/host"
+	"github.com/TrunchbullCI/sandspec/internal/testhost"
 	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
@@ -32,9 +30,6 @@ func TestScenarioIsValid(t *testing.T) {
 // The agent's access has to be enough to solve the task, and doing nothing must
 // not be.
 func TestScenario(t *testing.T) {
-	if os.Getenv("SIMBOX_TEST_HOST") != "lima" {
-		t.Skip("set SIMBOX_TEST_HOST=lima to run real sandboxes")
-	}
 	t.Setenv("ANTHROPIC_API_KEY", "unused")
 	for _, test := range []struct {
 		name string
@@ -45,10 +40,7 @@ func TestScenario(t *testing.T) {
 		{"does nothing", false, script()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			vm, err := host.Lima{}.Create(t.Context(), "fix-nginx", time.Hour, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			vm := testhost.VM(t, "fix-nginx")
 			s := FixNginx
 			s.Mode = sim.TurnBased{MaxSteps: 5}
 			r, err := s.Run(t.Context(), vm, sim.Options{Agents: map[string]sim.Agent{"operator": test.a}}, sandbox.Options{})

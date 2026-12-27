@@ -1,12 +1,10 @@
 package main
 
 import (
-	"os"
 	"testing"
-	"time"
 
 	sim "github.com/TrunchbullCI/sandspec"
-	"github.com/TrunchbullCI/sandspec/host"
+	"github.com/TrunchbullCI/sandspec/internal/testhost"
 	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
@@ -17,9 +15,6 @@ func TestScenarioIsValid(t *testing.T) {
 }
 
 func TestScenario(t *testing.T) {
-	if os.Getenv("SIMBOX_TEST_HOST") != "lima" {
-		t.Skip("set SIMBOX_TEST_HOST=lima to run real sandboxes")
-	}
 	t.Setenv("ANTHROPIC_API_KEY", "unused")
 	for name, test := range map[string]struct {
 		run  string
@@ -30,10 +25,7 @@ func TestScenario(t *testing.T) {
 		"does nothing":          {"true", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			vm, err := host.Lima{}.Create(t.Context(), "pi-project", time.Hour, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			vm := testhost.VM(t, "pi-project")
 			agent := sim.Script(func() func(sim.Screen) (sim.Command, error) {
 				return func(sim.Screen) (sim.Command, error) { return sim.Command{Run: test.run}, nil }
 			})

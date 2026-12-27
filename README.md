@@ -168,8 +168,8 @@ What it does not protect against:
 ```sh
 make check test                                         # anywhere
 make test-lima                                          # attacks on single processes, in Lima
-SIMBOX_TEST_HOST=lima go test ./e2e ./examples/shop -p 1    # whole sandboxes
-SIMBOX_TEST_HOST=ssh:root@host go test ./e2e ./examples/shop -p 1
+SIMBOX_TEST_HOST=lima go test ./e2e ./examples/... ./skills/... -p 1    # whole sandboxes
+SIMBOX_TEST_HOST=ssh:root@host go test ./e2e ./examples/... ./skills/... -p 1
 ```
 
 The harness tests run the real Claude Code, Codex and Pi programs against a

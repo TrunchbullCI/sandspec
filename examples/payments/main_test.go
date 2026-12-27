@@ -1,13 +1,11 @@
 package main
 
 import (
-	"os"
 	"strings"
 	"testing"
-	"time"
 
 	sim "github.com/TrunchbullCI/sandspec"
-	"github.com/TrunchbullCI/sandspec/host"
+	"github.com/TrunchbullCI/sandspec/internal/testhost"
 	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
@@ -33,9 +31,6 @@ END
 systemctl start billing`
 
 func TestScenario(t *testing.T) {
-	if os.Getenv("SIMBOX_TEST_HOST") != "lima" {
-		t.Skip("set SIMBOX_TEST_HOST=lima to run real sandboxes")
-	}
 	t.Setenv("ANTHROPIC_API_KEY", "unused")
 	for _, test := range []struct{ name, run, notes string }{
 		{"solved", retry, ""},
@@ -43,10 +38,7 @@ func TestScenario(t *testing.T) {
 		{"ignores failures", `sed -i 's/^    urllib/    try: urllib/; s/^    order.unlink/    except Exception: pass\n    order.unlink/' /srv/billing/job.py; systemctl start billing`, "was charged 0 times"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			vm, err := host.Lima{}.Create(t.Context(), "billing", time.Hour, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			vm := testhost.VM(t, "billing")
 			agent := sim.Script(func() func(sim.Screen) (sim.Command, error) {
 				return func(sim.Screen) (sim.Command, error) { return sim.Command{Run: test.run}, nil }
 			})
