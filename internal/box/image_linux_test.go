@@ -4,10 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -129,7 +131,14 @@ func TestLayersCannotEscape(t *testing.T) {
 }
 
 func TestPull(t *testing.T) {
-	server := httptest.NewServer(registry.New())
+	reg := registry.New()
+	var downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/manifests/") {
+			downloads.Add(1)
+		}
+		reg.ServeHTTP(w, r)
+	}))
 	data := layer(t, file("hello", "world"))
 	l, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil })
 	if err != nil {
@@ -168,7 +177,12 @@ func TestPull(t *testing.T) {
 		}
 	}
 	check(repo + ":latest")
+	first := downloads.Load()
+	check(repo + ":latest")
 	check(repo + "@" + digest.String())
+	if n := downloads.Load(); n != first {
+		t.Errorf("fetched %d manifests again", n-first)
+	}
 	server.Close()
 	check(repo + "@" + digest.String())
 	if _, err := pull(t.Context(), cache, repo+":latest"); err == nil {

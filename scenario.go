@@ -133,8 +133,11 @@ func KillService(name string) Do {
 	return Exec("systemctl kill --signal=KILL " + shellQuote(name))
 }
 
-// StopService stops a service.
-func StopService(name string) Do { return Exec("systemctl stop " + shellQuote(name)) }
+// StopService stops a service. An agent that starts it at the same moment does
+// not cancel the stop.
+func StopService(name string) Do {
+	return Exec("systemctl stop --job-mode=replace-irreversibly " + shellQuote(name))
+}
 
 // FillDisk writes a file of a size, or as much of it as fits.
 func FillDisk(path string, bytes int64) Do {

@@ -33,8 +33,9 @@ type image struct {
 }
 
 // pull returns an unpacked image, downloading it from its registry only when
-// it is not on this machine yet. A tag is resolved every time; a digest never
-// needs the network again.
+// it is not on this machine yet. A tag is resolved every time, with a HEAD
+// request because Docker Hub limits the others; a digest never needs the
+// network again.
 func pull(ctx context.Context, cache, reference string) (*image, error) {
 	ref, err := name.ParseReference(reference)
 	if err != nil {
@@ -52,6 +53,14 @@ func pull(ctx context.Context, cache, reference string) (*image, error) {
 		return nil, err
 	}
 
+	options := []remote.Option{remote.WithContext(ctx),
+		remote.WithAuthFromKeychain(authn.DefaultKeychain),
+		remote.WithPlatform(v1.Platform{OS: "linux", Architecture: runtime.GOARCH})}
+	if _, ok := ref.(name.Tag); ok {
+		if d, err := remote.Head(ref, options...); err == nil {
+			ref = ref.Context().Digest(d.Digest.String())
+		}
+	}
 	pinned := filepath.Join(cache, "ref-"+strings.ReplaceAll(ref.Identifier(), ":", "-"))
 	if _, ok := ref.(name.Digest); ok {
 		if target, err := os.Readlink(pinned); err == nil {
@@ -60,9 +69,7 @@ func pull(ctx context.Context, cache, reference string) (*image, error) {
 			}
 		}
 	}
-	img, err := remote.Image(ref, remote.WithContext(ctx),
-		remote.WithAuthFromKeychain(authn.DefaultKeychain),
-		remote.WithPlatform(v1.Platform{OS: "linux", Architecture: runtime.GOARCH}))
+	img, err := remote.Image(ref, options...)
 	if err != nil {
 		return nil, err
 	}
