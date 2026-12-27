@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"path"
 	"regexp"
@@ -21,11 +22,17 @@ import (
 // time is up. It has no service account, and only SSH from this computer's
 // address gets in.
 //
-// The project needs its default network.
+// The project needs its default network, unless there is a Template.
 type GCP struct {
 	Project string // that of the gcloud command by default
 	Zone    string // that of the gcloud command, or "us-central1-a"
 	Size    string // "e2-medium" by default
+	// Template is the name or URL of an instance template for the VMs. It
+	// decides the image, disk, network, tags and service account, and must let
+	// SSH in from here. Its labels are kept, and its metadata is replaced. SSH
+	// then goes to the internal address, and nothing but VMs is created or
+	// changed.
+	Template string
 }
 
 var (
@@ -35,6 +42,8 @@ var (
 )
 
 func (GCP) Name() string { return "gcp" }
+
+func (g GCP) template() string { return g.Template }
 
 func (g GCP) size() string { return cmp.Or(g.Size, "e2-medium") }
 
@@ -122,20 +131,36 @@ func (g GCP) launch(ctx context.Context, vm cloudVM, tag, userData string) (stri
 	// A VM's name is shorter than a sandbox's may be, so that is a label.
 	sum := sha256.Sum256([]byte(vm.Owner + " " + vm.Name))
 	name, zone := "simbox-"+hex.EncodeToString(sum[:8]), g.zone(ctx)
+	all := map[string]string{}
+	if g.Template != "" {
+		// Labels given for a VM replace all those of its template.
+		var t struct {
+			Properties struct{ Labels map[string]string }
+		}
+		if err := g.compute(ctx, &t, "instance-templates", "describe", g.Template); err != nil {
+			return "", err
+		}
+		maps.Copy(all, t.Properties.Labels)
+	}
+	maps.Copy(all, vm.tags())
 	var labels []string
-	for k, v := range vm.tags() {
+	for k, v := range all {
 		labels = append(labels, k+"="+v)
 	}
 	slices.Sort(labels)
 	life := strconv.Itoa(max(int(time.Until(vm.Expires).Round(time.Second).Seconds()), 60)) + "s"
-	err := g.compute(ctx, nil, "instances", "create", name, "--zone", zone, "--machine-type", g.size(),
-		"--image-project", "ubuntu-os-cloud", "--image-family", "ubuntu-2604-lts-"+g.arch(),
-		"--boot-disk-size", "20GB", "--boot-disk-type", "pd-balanced", "--boot-disk-auto-delete",
-		"--max-run-duration", life, "--instance-termination-action", "DELETE",
-		"--no-service-account", "--no-scopes", "--network", "default", "--tags", tag, "--labels", strings.Join(labels, ","),
+	args := []string{"instances", "create", name, "--zone", zone, "--machine-type", g.size(),
+		"--max-run-duration", life, "--instance-termination-action", "DELETE", "--labels", strings.Join(labels, ","),
 		"--metadata", "block-project-ssh-keys=TRUE,enable-oslogin=FALSE,serial-port-enable=FALSE",
-		"--metadata-from-file", "user-data="+userData)
-	if err != nil {
+		"--metadata-from-file", "user-data=" + userData}
+	if g.Template != "" {
+		args = append(args, "--source-instance-template", g.Template)
+	} else {
+		args = append(args, "--image-project", "ubuntu-os-cloud", "--image-family", "ubuntu-2604-lts-"+g.arch(),
+			"--boot-disk-size", "20GB", "--boot-disk-type", "pd-balanced", "--boot-disk-auto-delete",
+			"--no-service-account", "--no-scopes", "--network", "default", "--tags", tag)
+	}
+	if err := g.compute(ctx, nil, args...); err != nil {
 		return "", err
 	}
 	return zone + "/" + name, nil
@@ -147,7 +172,10 @@ func (g GCP) list(ctx context.Context, owner string) ([]cloudVM, error) {
 	var got []struct {
 		Name, Zone, Status string
 		Labels             map[string]string
-		NetworkInterfaces  []struct{ AccessConfigs []struct{ NatIP string } }
+		NetworkInterfaces  []struct {
+			NetworkIP     string
+			AccessConfigs []struct{ NatIP string }
+		}
 	}
 	if err := g.compute(ctx, &got, "instances", "list", "--filter", "labels."+cloudOwner+"="+owner); err != nil {
 		return nil, err
@@ -156,6 +184,10 @@ func (g GCP) list(ctx context.Context, owner string) ([]cloudVM, error) {
 	for _, i := range got {
 		vm := cloudVM{ID: path.Base(i.Zone) + "/" + i.Name, State: strings.ToLower(i.Status), Running: i.Status == "RUNNING"}
 		for _, n := range i.NetworkInterfaces {
+			if g.Template != "" {
+				vm.Address = cmp.Or(vm.Address, n.NetworkIP)
+				continue
+			}
 			for _, a := range n.AccessConfigs {
 				vm.Address = cmp.Or(vm.Address, a.NatIP)
 			}
@@ -199,5 +231,6 @@ func (g GCP) List(ctx context.Context) ([]Entry, error) { return cloudList(ctx, 
 
 func (g GCP) Destroy(ctx context.Context, name string) error { return cloudDestroy(ctx, g, name) }
 
-// Clean removes the firewall rules. They cost nothing to keep.
+// Clean removes the firewall rules, unless there is a Template. They cost
+// nothing to keep.
 func (g GCP) Clean(ctx context.Context) error { return cloudClean(ctx, g) }

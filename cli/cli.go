@@ -142,9 +142,9 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 	case "fly":
 		a.provider = host.Fly{Region: *region, Size: *size, Memory: *memory}
 	case "aws":
-		a.provider = host.AWS{Region: *region, Size: *size}
+		a.provider = host.AWS{Region: *region, Size: *size, Template: os.Getenv("SIMBOX_TEMPLATE")}
 	case "gcp":
-		a.provider = host.GCP{Zone: *region, Size: *size}
+		a.provider = host.GCP{Zone: *region, Size: *size, Template: os.Getenv("SIMBOX_TEMPLATE")}
 	case "lima":
 		a.provider = host.Lima{Instance: target}
 	case "ssh":
