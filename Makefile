@@ -8,9 +8,10 @@ check:
 	GOOS=linux $(GO) vet ./...
 	@test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
 
-# Runs anywhere; needs no sandbox.
+# Runs anywhere; needs no sandbox. test-lima and test-linux run the tests that
+# need root.
 test:
-	$(GO) test -race ./...
+	$(GO) test -race $$($(GO) list ./... | grep -vE "/(internal/box|isolation)$$")
 
 # Creates the Linux VM on a Mac if needed and installs the helper in it.
 lima:
