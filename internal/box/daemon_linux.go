@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -132,6 +133,7 @@ type daemon struct {
 	expires time.Time
 	timer   *time.Timer
 	quit    context.CancelFunc
+	leaving atomic.Bool // it was told to stop, so nobody new should come
 	done    context.Context
 }
 
@@ -238,6 +240,7 @@ func (d *daemon) routes() http.Handler {
 	mux.HandleFunc("GET /runs", d.runs.serve)
 	mux.HandleFunc("GET /connections", d.connections.serve)
 	mux.HandleFunc("POST /quit", func(w http.ResponseWriter, _ *http.Request) {
+		d.leaving.Store(true)
 		w.WriteHeader(http.StatusNoContent)
 		time.AfterFunc(50*time.Millisecond, d.quit)
 	})
@@ -245,6 +248,10 @@ func (d *daemon) routes() http.Handler {
 }
 
 func (d *daemon) info(w http.ResponseWriter, _ *http.Request) {
+	if d.leaving.Load() {
+		http.Error(w, "the helper is stopping", http.StatusServiceUnavailable)
+		return
+	}
 	var uts unix.Utsname
 	_ = unix.Uname(&uts)
 	d.mu.Lock()
@@ -683,6 +690,9 @@ func daemonInfo() (wire.Info, error) {
 		return i, err
 	}
 	defer r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		return i, fmt.Errorf("the helper answered %s", r.Status)
+	}
 	return i, json.NewDecoder(r.Body).Decode(&i)
 }
 

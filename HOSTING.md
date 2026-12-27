@@ -4,6 +4,8 @@ Checked on 25 December 2026. The Fly column was measured with this library. The
 boat.dev column comes from its documentation, because using it needs an account
 with a card.
 
+Fly, boat.dev, and [your own AWS or Google Cloud account](#aws-and-google-cloud).
+
 **Use Fly for now.** Everything the library needs works there, it is tested, and a
 Machine that destroys itself after a set time is a built-in feature. boat.dev
 looks good on paper and costs the same per hour for twice the memory. It is worth
@@ -48,5 +50,97 @@ from a snapshot.
 ## Adding boat.dev
 
 It would be another `host.Provider`: create with a TTL, list, destroy, and a way to
-run `simbox connect` over SSH. `--host ssh:...` should already work with a VM that
-you start by hand. Neither has been tried.
+run `simbox connect` over SSH. `--host ssh:...` works with an ordinary Ubuntu VM and
+should work with one that you start there by hand. That has not been tried.
+
+## AWS and Google Cloud
+
+`--host aws` and `--host gcp` work like `--host fly`: a VM per sandbox in your own
+account, with the sign-in that the `aws` or `gcloud` command already has.
+
+**Neither has run on the real cloud yet.** The providers are tested against programs
+that stand for `aws`, `gcloud` and `ssh`. Beyond that, on 26 December 2026:
+
+- the real `aws` and `gcloud` programs accepted every argument, offline;
+- the file that configures a new VM ran on Ubuntu 26.04 in Lima. The library then
+  connected, ran a scenario and removed it over real SSH, with a pretend `aws`. The VM
+  turned itself off on time.
+
+Expect small faults in the first real run, for example a missing permission.
+
+| | AWS | Google Cloud |
+| --- | --- | --- |
+| Default VM | `t3.medium`, 2 vCPUs, 4 GB | `e2-medium`, 2 shared vCPUs, 4 GB |
+| Price per hour | $0.0416 in `us-east-1` | $0.0335 in `us-central1` |
+| Disk, public address | 16 GB $0.002, $0.005 | 20 GB $0.003, $0.005 |
+| **Together, per hour** | **about $0.05** | **about $0.04** |
+| System | Ubuntu 26.04, Canonical's image | the same |
+| Choose with | `--region eu-west-1 --size t4g.medium` | `--region europe-west4-b` (a zone) `--size e2-standard-2` |
+| End of life | The VM turns itself off, which terminates it and deletes its disk | Google Cloud deletes the VM and its disk |
+
+These are list prices without outgoing traffic. A `t3` that is busy all the time costs
+up to $0.10 an hour more, because it uses more processor time than its price includes.
+The VM has 4 GB because a full Ubuntu runs next to a sandbox of up to 1.5 GB.
+
+### What protects the VM and the account
+
+- **The way in is SSH, open to the public address of your computer only.** That needs
+  the fewest parts: AWS's own tunnel needs a role on the VM or an endpoint in the
+  network, Google's needs one more API and role, and the VM needs a public address
+  anyway to download packages. When your address changes, the next command moves the
+  opening. Networks where many people share an address share that opening too; the key
+  still keeps them out.
+- On Google Cloud the default network lets the whole internet use SSH. Two rules for
+  our VMs come before that one: allow your address, deny everything else.
+- The SSH key is made for this and stays in `simbox/cloud` in your configuration
+  directory. The VM gets its host key from your computer, so the first connection is
+  already verified. API keys travel over it.
+- **The VM has no role and no service account**, so nothing on it can act in your
+  account. The sandbox cannot reach the metadata address, whatever its rules say.
+- **It ends without your computer.** On AWS the timer is set at the first boot, and `up`
+  removes a VM that does not have it. If your computer stops during that minute and
+  the first boot fails as well, the VM stays; `list` shows it.
+- `list` and `down --all` see only what this computer created, by its tag. On AWS they
+  look at one region. `down --all` also removes the security group or the firewall
+  rules, which cost nothing.
+
+### Permissions on AWS
+
+The account needs a default VPC. `run-instances` finds Ubuntu through a public
+parameter of Canonical, which needs `ssm:GetParameters`. No `iam:PassRole` means
+that nobody can attach a role to a VM this way.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect": "Allow", "Resource": "*", "Action": [
+      "ec2:DescribeInstances", "ec2:DescribeSecurityGroups", "ec2:RunInstances", "ec2:CreateSecurityGroup"]},
+    {"Effect": "Allow", "Resource": "arn:aws:ssm:*::parameter/aws/service/canonical/*", "Action": "ssm:GetParameters"},
+    {"Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
+      "Condition": {"StringEquals": {"ec2:CreateAction": ["RunInstances", "CreateSecurityGroup"]}}},
+    {"Effect": "Allow", "Resource": "*", "Action": [
+      "ec2:TerminateInstances", "ec2:DeleteSecurityGroup",
+      "ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress"],
+      "Condition": {"Null": {"aws:ResourceTag/simbox-owner": "false"}}}
+  ]
+}
+```
+
+### Permissions on Google Cloud
+
+The project needs the Compute Engine API and its default network. Make a custom role
+with these, or use `roles/compute.instanceAdmin.v1` with
+`roles/compute.securityAdmin`, which allow more:
+
+```text
+compute.disks.create            compute.instances.create       compute.networks.updatePolicy
+compute.firewalls.create        compute.instances.delete       compute.projects.get
+compute.firewalls.delete        compute.instances.get          compute.subnetworks.use
+compute.firewalls.get           compute.instances.list         compute.subnetworks.useExternalIp
+compute.firewalls.list          compute.instances.setLabels    compute.zoneOperations.get
+compute.firewalls.update        compute.instances.setMetadata  compute.zones.list
+compute.globalOperations.get    compute.instances.setTags
+```
+
+Both lists come from the documentation and have not been tried.

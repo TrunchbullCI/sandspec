@@ -69,13 +69,18 @@ type SSH struct {
 func (SSH) Name() string { return "ssh" }
 
 func (s SSH) machine() *machine {
-	return &machine{label: "ssh " + s.Target, shell: func(script string) []string {
-		argv := []string{"ssh", "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15"}
-		if s.SkipPrompt {
-			argv = append(argv, "-o", "StrictHostKeyChecking=accept-new")
-		}
+	var options []string
+	if s.SkipPrompt {
+		options = append(options, "-o", "StrictHostKeyChecking=accept-new")
+	}
+	return sshMachine("ssh "+s.Target, s.Target, options...)
+}
+
+func sshMachine(label, target string, options ...string) *machine {
+	return &machine{label: label, shell: func(script string) []string {
+		argv := append([]string{"ssh", "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15"}, options...)
 		quoted := "'" + strings.ReplaceAll(script, "'", `'\''`) + "'"
-		return append(argv, "--", s.Target, `if [ "$(id -u)" = 0 ]; then exec sh -c `+quoted+`; else exec sudo -n sh -c `+quoted+`; fi`)
+		return append(argv, "--", target, `if [ "$(id -u)" = 0 ]; then exec sh -c `+quoted+`; else exec sudo -n sh -c `+quoted+`; fi`)
 	}}
 }
 

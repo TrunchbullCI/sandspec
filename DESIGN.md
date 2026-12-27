@@ -204,6 +204,8 @@ sees every attempt and decides:
   out. Other DNS servers are ordinary refused destinations.
 - An allowed name is resolved by the helper when a connection is made, and must
   lead to a public address.
+- Link-local addresses are refused whatever `Allow` says, because that is where cloud
+  VMs get their secrets.
 - Every attempt is logged with its time, protocol, destination and verdict,
   IPv6 and non-TCP included.
 - The rules can be replaced or everything cut during a run.
@@ -226,8 +228,8 @@ flowchart LR
   end
 ```
 
-The host is a throwaway VM: a Fly Machine by default, any SSH host with root, or
-Lima on a Mac. It holds one sandbox at a time, and the VM is what separates the
+The host is a throwaway VM: a Fly Machine by default, a VM on AWS or Google Cloud, any
+SSH host with root, or Lima on a Mac. It holds one sandbox at a time, and the VM is what separates the
 sandbox from everything else.
 
 The sandbox is a clean root filesystem on that VM rather than the VM's own root,

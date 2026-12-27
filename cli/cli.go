@@ -47,8 +47,10 @@ const usage = `usage: %s <command> [flags]
   list                       sandboxes that this tool created
   down --all                 remove all of them
 
-flags for all: --host fly|lima|ssh:USER@HOST (or SIMBOX_HOST; fly by default)
-flags for up:  --ttl 1h, --region iad, --size shared-cpu-2x, --memory 2048,
+flags for all: --host fly|aws|gcp|lima|ssh:USER@HOST (or SIMBOX_HOST; fly by default)
+               --region, for aws and gcp too when it is not the default one;
+               for gcp it is a zone such as us-central1-a
+flags for up:  --ttl 1h, --region iad, --size shared-cpu-2x, --memory 2048 (fly),
                --throwaway (needed for ssh: setup runs as root there)
 `
 
@@ -121,12 +123,19 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 	switch kind {
 	case "fly":
 		a.provider = host.Fly{Region: *region, Size: *size, Memory: *memory}
+	case "aws":
+		a.provider = host.AWS{Region: *region, Size: *size}
+	case "gcp":
+		a.provider = host.GCP{Zone: *region, Size: *size}
 	case "lima":
 		a.provider = host.Lima{Instance: target}
 	case "ssh":
 		a.provider = host.SSH{Target: target, Throwaway: *throwaway}
 	default:
 		return wrong(fmt.Errorf("unknown host %q", *where))
+	}
+	if *memory != 0 && kind != "fly" {
+		return wrong(errors.New("--memory is for fly; on other hosts the size decides"))
 	}
 	fail := func(err error) int {
 		if err == nil {
@@ -440,8 +449,8 @@ func (a *app) downAll(ctx context.Context) error {
 		}
 		fmt.Fprintln(a.out, "removed", e.Name)
 	}
-	if f, ok := a.provider.(host.Fly); ok {
-		return f.RemoveApp(ctx)
+	if c, ok := a.provider.(host.Cleaner); ok {
+		return c.Clean(ctx)
 	}
 	return nil
 }
@@ -487,7 +496,7 @@ func (a *app) play(ctx context.Context, scenarios []sim.Scenario, args []string,
 	if err != nil {
 		return err
 	}
-	if _, owns := a.provider.(host.Fly); owns && !o.keep {
+	if _, owns := a.provider.(host.Cleaner); owns && !o.keep {
 		defer func() {
 			err = errors.Join(err, a.provider.Destroy(context.WithoutCancel(ctx), s.Sandbox.Name()))
 		}()

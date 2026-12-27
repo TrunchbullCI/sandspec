@@ -48,7 +48,8 @@ go run . down
 - [examples/payments](examples/payments/main.go) has a made-up payment service that
   fails for a while and recovers.
 - [DESIGN.md](DESIGN.md) explains the API and why it is built this way.
-- [HOSTING.md](HOSTING.md) compares Fly and boat.dev.
+- [HOSTING.md](HOSTING.md) compares hosts, and says what AWS and Google Cloud need
+  and cost.
 - [skills/linux-sandbox](skills/linux-sandbox/SKILL.md) is a skill that lets a
   coding agent write and run declarations.
 
@@ -65,6 +66,8 @@ go mod tidy
 | `--host` | What it is | Needs |
 | --- | --- | --- |
 | `fly` (default) | A new Fly Machine that destroys itself after `--ttl` | the `fly` command, signed in |
+| `aws` | A new EC2 instance that terminates itself after `--ttl`. **Not yet run on AWS** | the `aws` command with credentials, a default VPC |
+| `gcp` | A new Compute Engine VM that Google Cloud deletes after `--ttl`. **Not yet run on Google Cloud** | the `gcloud` command, signed in, a project with a default network |
 | `ssh:user@host` | A throwaway VM of yours. Setup runs as root there | `--throwaway`, and root or passwordless sudo |
 | `lima` | A VM on a Mac, for development | `make lima` |
 
@@ -186,5 +189,6 @@ tests; set `SIMBOX_TEST_STUB` to its address.
 | github.com/google/jsonschema-go | Describes actions to a model |
 | golang.org/x/sys, golang.org/x/net | Linux system calls, and DNS messages |
 
-The programs in the sandbox and the `fly`, `ssh` and `limactl` commands are used
-as they are. There is no Docker and no containerd.
+The programs in the sandbox and the `fly`, `aws`, `gcloud`, `ssh` and `limactl` commands
+are used as they are, so there is no cloud SDK and this tool never handles cloud
+credentials. There is no Docker and no containerd.

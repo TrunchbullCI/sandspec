@@ -12,7 +12,7 @@ import (
 )
 
 const usage = `usage: simbox doctor [-json]
-       simbox list [--host fly|lima|ssh:USER@HOST]
+       simbox list [--host fly|aws|gcp|lima|ssh:USER@HOST]
        simbox down --all [--host ...]
        simbox prepare
 

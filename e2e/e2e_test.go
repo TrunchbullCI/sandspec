@@ -448,6 +448,33 @@ func TestNetworkQuality(t *testing.T) {
 	}
 }
 
+// Cloud VMs find secrets at a link-local address. A wide rule must not open it.
+func TestMetadataAddressIsNeverReachable(t *testing.T) {
+	l := up(t, shop(sandbox.Network{Allow: []sandbox.Destination{sandbox.Address("0.0.0.0/0"), sandbox.Address("169.254.169.254/32", 80)}}))
+	if out, ok := as(t, l, "curl -sS -m 5 http://169.254.169.254/"); ok {
+		t.Errorf("the agent got %q", out)
+	}
+	if out, ok := as(t, l, "curl -sS -m 10 -o /dev/null http://1.1.1.1/"); !ok {
+		t.Errorf("the rule does not work at all: %q", out)
+	}
+	seen, err := l.Connections(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := false
+	for _, c := range seen {
+		if c.Address == "169.254.169.254" {
+			refused = true
+			if c.Allowed || !strings.Contains(c.Reason, "always refused") {
+				t.Errorf("the log has %s", c)
+			}
+		}
+	}
+	if !refused {
+		t.Errorf("the gateway did not see the request: %v", seen)
+	}
+}
+
 func TestManyStartsInARow(t *testing.T) {
 	v := vm(t)
 	for i := range 12 {

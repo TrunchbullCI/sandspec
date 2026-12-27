@@ -305,11 +305,17 @@ func (g *gateway) toSandbox(s *shaper) {
 	}
 }
 
+var awsMetadata6 = netip.MustParseAddr("fd00:ec2::254")
+
 // decide looks a destination up in the current rules.
 func (g *gateway) decide(t target) (allowed bool, reason string) {
 	rules := g.rules.Load()
 	if g.isStandIn(t.addr) && t.name == "" {
 		return false, "this address stands for no name"
+	}
+	// Cloud providers answer VMs there, with secrets of the VM.
+	if a := t.addr.Unmap(); a.IsLinkLocalUnicast() || a == awsMetadata6 {
+		return false, "link-local and metadata addresses are always refused"
 	}
 	for _, d := range rules.Allow {
 		if d.UDP != (t.protocol == "udp") || len(d.Ports) > 0 && !slices.Contains(d.Ports, t.port) {

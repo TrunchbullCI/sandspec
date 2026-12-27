@@ -19,7 +19,8 @@ cost.
    many attempts and what limits it, and give an estimate. A yes covers what you
    described and nothing more.
 3. **Never apply setup to the user's own machine.** Use `--host fly`, or `--host
-   lima` on a Mac if they prefer local. Use `--host ssh:... --throwaway` only when
+   lima` on a Mac if they prefer local. Use `--host aws` or `--host gcp` only when the
+   user asked for that cloud: it bills their account, about $0.05 an hour. Use `--host ssh:... --throwaway` only when
    the user said that this machine can be thrown away.
 4. **Always give a `--ttl` that fits, and run `down` when you are done**, unless the
    user wants to keep it. Then say when it expires.

@@ -1,5 +1,5 @@
-// Package host provides throwaway Linux VMs for sandboxes: Fly Machines, any
-// machine over SSH, and Lima on a Mac.
+// Package host provides throwaway Linux VMs for sandboxes: Fly Machines, VMs on
+// AWS and Google Cloud, any machine over SSH, and Lima on a Mac.
 package host
 
 import (
@@ -30,7 +30,7 @@ type VM interface {
 // Provider creates and removes VMs. It only ever lists or removes the ones it
 // created.
 type Provider interface {
-	// Name is "fly", "lima" or "ssh".
+	// Name is "fly", "aws", "gcp", "lima" or "ssh".
 	Name() string
 	// Create returns a VM that removes itself after ttl, if the provider
 	// owns the VM at all.
@@ -39,6 +39,13 @@ type Provider interface {
 	Find(ctx context.Context, name string) (VM, error)
 	List(ctx context.Context) ([]Entry, error)
 	Destroy(ctx context.Context, name string) error
+}
+
+// Cleaner is a provider that creates a VM for each sandbox.
+type Cleaner interface {
+	Provider
+	// Clean removes what the VMs shared, once there are none left.
+	Clean(ctx context.Context) error
 }
 
 // Entry is one VM in a list.

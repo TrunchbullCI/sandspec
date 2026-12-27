@@ -1,7 +1,6 @@
 package host
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -11,7 +10,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -58,17 +56,7 @@ func flyApp() (string, error) {
 }
 
 func fly(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "fly", args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if errors.Is(err, exec.ErrNotFound) {
-		return nil, errors.New("the fly command is not installed; see https://fly.io/docs/flyctl/install")
-	}
-	if err != nil {
-		return nil, fmt.Errorf("fly %s: %w: %s", strings.Join(args[:min(2, len(args))], " "), err, bytes.TrimSpace(append(out, stderr.Bytes()...)))
-	}
-	return out, nil
+	return tool(ctx, "https://fly.io/docs/flyctl/install", "fly", args...)
 }
 
 func (f Fly) app(ctx context.Context) (string, error) {
@@ -264,9 +252,9 @@ func (f Fly) Destroy(ctx context.Context, name string) error {
 	return nil
 }
 
-// RemoveApp destroys the app and everything in it. It refuses while the app
+// Clean destroys the app and everything in it. It refuses while the app
 // has Machines that this tool did not create.
-func (f Fly) RemoveApp(ctx context.Context) error {
+func (f Fly) Clean(ctx context.Context) error {
 	app, err := flyApp()
 	if err != nil || app == "" {
 		return err
