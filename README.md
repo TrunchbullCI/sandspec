@@ -8,15 +8,16 @@ as Claude Code, Codex and Pi work in it as ordinary users: they cannot become ro
 reach only what you allow, and never see your API key. A scenario can break things
 while they work, and your own Go code decides whether they passed.
 
-**Status: early.** It works and is tested as the table under [Hosts](#hosts) says, but
-the API can still change between v0 versions.
+**Status: early.** It is tested on Fly, in Lima and over plain SSH. The code for AWS and
+Google Cloud has never run on either. The API can still change between v0 versions.
 
 ## What you need
 
 - macOS or Linux with Go. sandspec needs Go 1.27.4; any Go from 1.21 on downloads it by
   itself.
-- One place to run sandboxes: a [Fly](https://fly.io) account, a Linux VM that you can
-  throw away, or [Lima](https://lima-vm.io) on a Mac, which is free.
+- One place to run sandboxes: a [Fly](https://fly.io) account (about $0.02 an hour), a
+  Linux VM that you can throw away, or [Lima](https://lima-vm.io) on a Mac (free).
+  [Hosts](#hosts) compares them.
 - An API key only when you run an agent with a real model. Everything below works
   without one.
 
@@ -65,6 +66,7 @@ or set `SIMBOX_HOST` once.
 ```sh
 go run . up --ttl 1h                          # on a new Fly Machine, one to two minutes
 go run . run --as ops -- curl -s localhost    # prints hello
+go run . run --as ops -- curl -sS https://example.com    # refused: not in Allow
 go run . logs --network                       # everything it tried to reach
 go run . open 80                              # look at the page in your browser, until Ctrl-C
 go run . down                                 # removes the Machine
@@ -85,9 +87,10 @@ go run ./skills/linux-sandbox/example sim fix-nginx --try \
   "sed 's/listen 80$/listen 80;/' /srv/web/nginx.conf > /tmp/new && cat /tmp/new > /srv/web/nginx.conf; systemctl restart web"
 ```
 
-It ends with `fix-nginx: 1 of 1 passed`. With `--try true`, which does nothing, it fails. With a real key and
-without `--try`, Claude Code does the work and the provider charges you. The one run
-measured so far took 5 requests and cost about $0.07.
+It gets a Fly Machine of its own, ends with `fix-nginx: 1 of 1 passed` and removes the
+Machine. With `--try true`, which does nothing, it fails. With a real key and without
+`--try`, Claude Code does the work and the provider charges you. The one run measured so
+far took 5 requests and cost about $0.07.
 
 ### More
 
