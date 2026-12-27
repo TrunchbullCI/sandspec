@@ -29,6 +29,14 @@ type memory struct {
 
 func (*memory) name() string { return "aws" }
 
+func (*memory) environment() []string { return amazon{}.environment() }
+
+// stopAsked is like Google Cloud, where a file asks for an end.
+func (m *memory) stopAsked(_ context.Context, key string) bool {
+	_, ok := m.files[key]
+	return ok
+}
+
 func (m *memory) read(_ context.Context, key string) ([]byte, error) {
 	if data, ok := m.files[key]; ok {
 		return data, nil
@@ -75,6 +83,15 @@ import (
 )
 
 func main() {
+	if os.Args[1] == "down" { // in the runner's folder; the first try fails
+		file, _ := os.OpenFile("swept", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		before, _ := file.Stat()
+		fmt.Fprintln(file, os.Args[1:], os.Getenv("SIMBOX_TEMPLATE"), os.Getenv("ANTHROPIC_API_KEY"))
+		if before.Size() == 0 {
+			os.Exit(1)
+		}
+		return
+	}
 	out := ""
 	for i, a := range os.Args {
 		if a == "--out" {
@@ -150,7 +167,7 @@ func setup(t *testing.T, scenario string) (*config, *memory, cloudjob.Job) {
 	m := &memory{files: map[string][]byte{}, secrets: map[string]string{"ANTHROPIC_API_KEY": modelKey, cloudjob.GitToken: gitToken}}
 	c := &config{cloud: m, id: job.ID, repositories: []string{"other/repo", "Acme/Sims"}, template: "lt-1:4", region: "eu-west-1", size: "t3.medium",
 		maxParallel: 3, maxTime: time.Hour, work: filepath.Join(root, "work"), github: "file://" + filepath.Join(root, "github") + "/",
-		every: 50 * time.Millisecond, stopTimeout: 10 * time.Second}
+		every: 50 * time.Millisecond, stopTimeout: 10 * time.Second, sweepTimeout: 10 * time.Second}
 	return c, m, job
 }
 
@@ -247,6 +264,66 @@ func TestStop(t *testing.T) {
 	}
 	if _, ok := m.files["runs/shop-1/results/result.json"]; !ok {
 		t.Error("the attempts so far are lost")
+	}
+}
+
+func TestStopWithAFile(t *testing.T) {
+	c, m, job := setup(t, "wait")
+	m.put(job)
+	m.files["runs/shop-1/stop"] = []byte("stop")
+	if err := c.run(t.Context(), &bytes.Buffer{}); err == nil {
+		t.Error("no error")
+	}
+	if s := m.status(t); s.State != cloudjob.Stopped || s.Finished == nil {
+		t.Errorf("%+v", s)
+	}
+}
+
+const down = "[down --all --host aws --region eu-west-1 --size t3.medium] lt-1:4 \n"
+
+func TestSweepAfterACrash(t *testing.T) {
+	c, m, job := setup(t, "crash")
+	m.put(job)
+	if err := c.run(t.Context(), &bytes.Buffer{}); err == nil {
+		t.Error("no error")
+	}
+	if text, _ := os.ReadFile(filepath.Join(c.work, "swept")); string(text) != down {
+		t.Errorf("sweep: %q", text)
+	}
+}
+
+// The runner itself was killed, and left a status that says it is running.
+func TestRecover(t *testing.T) {
+	c, m, job := setup(t, "fix-the-shop")
+	m.put(job)
+	if err := c.run(t.Context(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	finished := m.status(t)
+	if err := c.recover(t.Context(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.status(t); s.State != cloudjob.Done || !s.Updated.Equal(finished.Updated) {
+		t.Errorf("it changed the status of a run that had ended: %+v", s)
+	}
+	if text, _ := os.ReadFile(filepath.Join(c.work, "swept")); string(text) != down+down {
+		t.Errorf("it did not try again: %q", text)
+	}
+
+	data, _ := json.Marshal(cloudjob.Status{State: cloudjob.Running, Started: finished.Started, Planned: 6})
+	m.files["runs/shop-1/status.json"] = data
+	delete(m.files, "runs/shop-1/results/result.json")
+	delete(m.files, "runs/shop-1/runner.log")
+	if err := c.recover(t.Context(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.status(t); s.State != cloudjob.Failed || s.Finished == nil || s.Done != 1 || s.Planned != 6 || s.Error == "" {
+		t.Errorf("%+v", s)
+	}
+	for _, name := range []string{"runs/shop-1/results/result.json", "runs/shop-1/runner.log"} {
+		if _, ok := m.files[name]; !ok {
+			t.Errorf("%s was not saved", name)
+		}
 	}
 }
 

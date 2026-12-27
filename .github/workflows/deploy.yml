@@ -18,3 +18,30 @@ jobs:
           persist-credentials: false
       - run: pipx run cfn-lint==1.64.0 deploy/aws/template.yaml
       - run: python3 deploy/aws/keeper_test.py
+
+  gcp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: deploy/gcp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The version that Infrastructure Manager uses.
+      - run: |
+          curl -sSfLo /tmp/terraform.zip https://releases.hashicorp.com/terraform/1.5.7/terraform_1.5.7_linux_amd64.zip
+          echo "c0ed7bc32ee52ae255af9982c8c88a7a4c610485cf1d55feeb037eab75fa082c  /tmp/terraform.zip" | sha256sum -c -
+          unzip -q /tmp/terraform.zip terraform -d /tmp
+      - run: /tmp/terraform fmt -check && /tmp/terraform init -input=false && /tmp/terraform validate
+      - run: shellcheck -x install.sh runner.sh runner_test.sh
+      - run: python3 module_test.py && ./runner_test.sh
+      # The real setup of a runner VM. The runner then stops, because nothing
+      # tells it what to play.
+      - run: |
+          sudo env SANDSPEC_VERSION="$VERSION" SANDSPEC_PROJECT=p SANDSPEC_RUN= bash -c \
+            'source ./runner.sh && settings=(SANDSPEC_CLOUD=gcp) && setup && cd "$home" && as_runner sandspec-runner' 2>&1 | tee /tmp/setup
+        env:
+          VERSION: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: grep "the stack did not set SANDSPEC_RUN" /tmp/setup

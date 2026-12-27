@@ -16,13 +16,15 @@ import (
 	"github.com/TrunchbullCI/sandspec/internal/cloudjob"
 )
 
-// No test here talks to AWS. This program stands for aws through a link.
+// No test here talks to a cloud. This program stands for aws and gcloud
+// through links.
 func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) != "aws" {
+	fake, ok := map[string]func(string, []string) (string, error){"aws": fakeAWS, "gcloud": fakeGoogle}[filepath.Base(os.Args[0])]
+	if !ok {
 		os.Exit(m.Run())
 	}
 	dir := os.Getenv("SANDSPEC_FAKE")
-	out, err := fakeAWS(dir, os.Args[1:])
+	out, err := fake(dir, os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(254)
@@ -107,12 +109,15 @@ func stand(t *testing.T) string {
 	if err := os.Mkdir(filepath.Join(dir, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(self, filepath.Join(dir, "bin", "aws")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"aws", "gcloud"} {
+		if err := os.Symlink(self, filepath.Join(dir, "bin", name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("SANDSPEC_FAKE", dir)
 	t.Setenv("SANDSPEC_STACK", "")
+	t.Setenv("SANDSPEC_CLOUD", "")
 	return dir
 }
 

@@ -27,7 +27,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	c, err := configure(os.Getenv)
-	if err == nil {
+	switch {
+	case err != nil:
+	case len(os.Args) == 2 && os.Args[1] == "sweep":
+		err = c.recover(ctx, os.Stdout)
+	default:
 		err = c.run(ctx, os.Stdout)
 	}
 	if err != nil {
@@ -50,10 +54,13 @@ type config struct {
 	github      string
 	every       time.Duration // between uploads
 	stopTimeout time.Duration
+	// sweepTimeout is short, because a stopped Fargate task has two minutes
+	// for everything.
+	sweepTimeout time.Duration
 }
 
 func configure(env func(string) string) (*config, error) {
-	c := &config{github: "https://github.com/", every: 20 * time.Second, stopTimeout: 90 * time.Second, work: filepath.Join(os.TempDir(), "sandspec")}
+	c := &config{github: "https://github.com/", every: 20 * time.Second, stopTimeout: 90 * time.Second, sweepTimeout: 20 * time.Second, work: filepath.Join(os.TempDir(), "sandspec")}
 	var missing []string
 	need := func(name string) string {
 		v := env(name)
@@ -65,8 +72,12 @@ func configure(env func(string) string) (*config, error) {
 	c.id = need("SANDSPEC_RUN")
 	c.repositories = strings.Split(need("SANDSPEC_REPOSITORIES"), ",")
 	c.template, c.size = need("SANDSPEC_TEMPLATE"), need("SANDSPEC_SIZE")
-	c.region = need("AWS_REGION")
-	c.cloud = amazon{bucket: need("SANDSPEC_BUCKET"), secret: need("SANDSPEC_SECRET")}
+	bucket, secret := need("SANDSPEC_BUCKET"), need("SANDSPEC_SECRET")
+	if env("SANDSPEC_CLOUD") == "gcp" {
+		c.region, c.cloud = need("SANDSPEC_ZONE"), google{bucket: bucket, secret: secret, project: need("SANDSPEC_PROJECT")}
+	} else {
+		c.region, c.cloud = need("AWS_REGION"), amazon{bucket: bucket, secret: secret}
+	}
 	parallel, hours := need("SANDSPEC_MAX_PARALLEL"), need("SANDSPEC_MAX_HOURS")
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("the stack did not set %s", strings.Join(missing, ", "))
@@ -96,8 +107,9 @@ func (c *config) run(ctx context.Context, console io.Writer) (err error) {
 	log := &redactor{to: io.MultiWriter(console, file)}
 	say := func(format string, args ...any) { fmt.Fprintf(log, format+"\n", args...) }
 
-	outer := ctx
-	ctx, cancel := context.WithTimeout(ctx, c.maxTime)
+	outer, stop := context.WithCancel(ctx)
+	defer stop()
+	ctx, cancel := context.WithTimeout(outer, c.maxTime)
 	defer cancel()
 	results := filepath.Join(c.work, "results")
 	status := cloudjob.Status{State: cloudjob.Starting, Started: time.Now().UTC()}
@@ -177,21 +189,14 @@ func (c *config) run(ctx context.Context, console io.Writer) (err error) {
 		return err
 	}
 	say("building the simulation")
-	program := filepath.Join(c.work, "simulation")
-	build := exec.CommandContext(ctx, "go", "build", "-o", program, ".")
+	build := exec.CommandContext(ctx, "go", "build", "-o", c.program(), ".")
 	build.Dir, build.Env, build.Stdout, build.Stderr = dir, basic(), log, log
 	if err := build.Run(); err != nil {
 		return fmt.Errorf("build the simulation: %w", err)
 	}
 
-	play := exec.Command(program, c.arguments(job, results)...)
-	play.Dir, play.Stdout, play.Stderr = dir, log, log
-	play.Env = append(basic(), "SIMBOX_TEMPLATE="+c.template)
-	for _, name := range []string{"AWS_REGION", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN"} {
-		if v := os.Getenv(name); v != "" {
-			play.Env = append(play.Env, name+"="+v)
-		}
-	}
+	play := exec.Command(c.program(), c.arguments(job, results)...)
+	play.Dir, play.Env, play.Stdout, play.Stderr = dir, c.environment(), log, log
 	for name, value := range keys {
 		play.Env = append(play.Env, name+"="+value)
 	}
@@ -209,12 +214,19 @@ func (c *config) run(ctx context.Context, console io.Writer) (err error) {
 		case err := <-over:
 			log.Flush()
 			if err != nil {
+				// It removes its VMs itself, unless it crashed.
+				if err := c.sweep(context.WithoutCancel(ctx), log); err != nil {
+					say("could not look for VMs that are left: %v", err)
+				}
 				return fmt.Errorf("the comparison ended with %w; its last words are in the log", err)
 			}
 			return nil
 		case <-tick.C:
 			if err := report(); err != nil {
 				say("could not save the results so far: %v", err)
+			}
+			if stopping != nil && c.cloud.stopAsked(ctx, c.key("stop")) {
+				stop()
 			}
 		case <-stopping:
 			// The simulation removes its VMs now.
@@ -225,6 +237,65 @@ func (c *config) run(ctx context.Context, console io.Writer) (err error) {
 			_ = play.Process.Kill()
 		}
 	}
+}
+
+func (c *config) program() string { return filepath.Join(c.work, "simulation") }
+
+// environment is that of the simulation, without the keys.
+func (c *config) environment() []string {
+	env := append(basic(), "SIMBOX_TEMPLATE="+c.template)
+	for _, name := range c.cloud.environment() {
+		if v := os.Getenv(name); v != "" {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
+}
+
+// sweep removes the VMs that the simulation started and left behind.
+func (c *config) sweep(ctx context.Context, log io.Writer) error {
+	if _, err := os.Stat(c.program()); err != nil {
+		return nil // it never started one
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.sweepTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, c.program(), "down", "--all", "--host", c.cloud.name(), "--region", c.region, "--size", c.size)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = c.work, c.environment(), log, log
+	return cmd.Run()
+}
+
+// recover runs after another runner on this machine, which may have died. It
+// removes the VMs, and completes the status if that runner could not.
+func (c *config) recover(ctx context.Context, console io.Writer) error {
+	c.sweepTimeout = time.Minute
+	var err error
+	for range 5 {
+		if err = c.sweep(ctx, console); err == nil || ctx.Err() != nil {
+			break
+		}
+	}
+	var status cloudjob.Status
+	data, missing := c.cloud.read(ctx, c.key("status.json"))
+	if missing == nil && json.Unmarshal(data, &status) == nil && status.Finished != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if status.Started.IsZero() {
+		status.Started = now
+	}
+	results := filepath.Join(c.work, "results")
+	sum := summarize(results)
+	status.State, status.Error, status.Updated, status.Finished = cloudjob.Failed, "the runner died", now, &now
+	status.Done, status.Planned = max(status.Done, sum.done), max(status.Planned, sum.planned)
+	errs := []error{err}
+	if text, err := os.ReadFile(filepath.Join(c.work, "runner.log")); err == nil {
+		errs = append(errs, c.cloud.write(ctx, c.key("runner.log"), text))
+	}
+	if _, err := os.Stat(results); err == nil {
+		errs = append(errs, c.cloud.upload(ctx, results, c.key("results")))
+	}
+	data, _ = json.Marshal(status) // only plain values
+	return errors.Join(append(errs, c.cloud.write(ctx, c.key("status.json"), data))...)
 }
 
 // admit applies the limits of the stack to a job.

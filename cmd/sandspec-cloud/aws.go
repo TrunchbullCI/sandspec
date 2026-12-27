@@ -1,13 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,24 +18,6 @@ type stack struct {
 	keeper, bucket, secret string
 }
 
-type runnerState struct{ Run, State, Reason string }
-
-// tool runs a program with the sign-in that it already has. Its error never has
-// its output, which can be a secret.
-func tool(ctx context.Context, input []byte, name string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	var stderr bytes.Buffer
-	cmd.Stdin, cmd.Stderr = bytes.NewReader(input), &stderr
-	out, err := cmd.Output()
-	if errors.Is(err, exec.ErrNotFound) {
-		return nil, fmt.Errorf("the %s command is not installed", name)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args[:min(2, len(args))], " "), err, bytes.TrimSpace(stderr.Bytes()))
-	}
-	return out, nil
-}
-
 func (s *stack) aws(ctx context.Context, input []byte, args ...string) ([]byte, error) {
 	if s.region != "" {
 		args = append(args, "--region", s.region)
@@ -46,7 +25,7 @@ func (s *stack) aws(ctx context.Context, input []byte, args ...string) ([]byte, 
 	return tool(ctx, input, "aws", append(args, "--no-cli-pager")...)
 }
 
-func findStack(ctx context.Context, name, region string) (*stack, error) {
+func findAWS(ctx context.Context, name, region string) (install, error) {
 	s := &stack{name: name, region: region}
 	out, err := s.aws(ctx, nil, "cloudformation", "describe-stacks", "--stack-name", name, "--output", "json")
 	if err != nil {
@@ -137,7 +116,6 @@ func (s *stack) url(id, name string) string {
 	return "s3://" + s.bucket + "/" + cloudjob.Folder(id) + "/" + name
 }
 
-// read returns nothing for a file that does not exist.
 func (s *stack) read(ctx context.Context, id, name string) ([]byte, error) {
 	found, err := s.objects(ctx, cloudjob.Folder(id)+"/"+name, "Contents[].Key")
 	if err != nil || !slices.Contains(found, cloudjob.Folder(id)+"/"+name) {
@@ -155,7 +133,6 @@ func (s *stack) objects(ctx context.Context, prefix, query string) ([]string, er
 	return names, json.Unmarshal(out, &names)
 }
 
-// runs returns the IDs of all runs, the newest first.
 func (s *stack) runs(ctx context.Context) ([]string, error) {
 	found, err := s.objects(ctx, "runs/", "CommonPrefixes[].Prefix")
 	var ids []string
@@ -164,24 +141,7 @@ func (s *stack) runs(ctx context.Context) ([]string, error) {
 			ids = append(ids, id)
 		}
 	}
-	// An ID ends with its date, time and a random part.
-	when := func(id string) string { return id[max(0, len(id)-len("20060102-150405-abcdef")):] }
-	slices.SortFunc(ids, func(a, b string) int { return strings.Compare(when(b), when(a)) })
 	return ids, err
-}
-
-func (s *stack) status(ctx context.Context, id string) (*cloudjob.Status, error) {
-	data, err := s.read(ctx, id, "status.json")
-	if err != nil || data == nil {
-		return nil, err
-	}
-	st := &cloudjob.Status{}
-	return st, json.Unmarshal(data, st)
-}
-
-func (s *stack) log(ctx context.Context, id string) (string, error) {
-	data, err := s.read(ctx, id, "runner.log")
-	return string(data), err
 }
 
 func (s *stack) download(ctx context.Context, id, dir string) error {
@@ -194,11 +154,7 @@ func (s *stack) keys(ctx context.Context) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys := map[string]string{}
-	if json.Unmarshal(out, &keys) != nil {
-		return nil, errors.New("the stored keys are not a JSON object of names and texts; fix them in the AWS console")
-	}
-	return keys, nil
+	return parseKeys(out)
 }
 
 // saveKeys passes the keys through a pipe, because arguments are visible to
@@ -210,6 +166,13 @@ func (s *stack) saveKeys(ctx context.Context, keys map[string]string) error {
 	}
 	_, err = s.aws(ctx, data, "secretsmanager", "put-secret-value", "--secret-id", s.secret, "--secret-string", "file:///dev/stdin", "--output", "json")
 	return err
+}
+
+func (s *stack) removal(results bool) (string, error) {
+	if results {
+		return "its keys and all results", nil
+	}
+	return "its keys; its results stay in the bucket " + s.bucket, nil
 }
 
 func (s *stack) remove(ctx context.Context, results bool) error {
