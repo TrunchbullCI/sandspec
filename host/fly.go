@@ -30,6 +30,9 @@ type Fly struct {
 const (
 	flyImage = "docker.io/library/buildpack-deps:noble-curl"
 	flyMark  = "simbox" // metadata key of our Machines
+
+	flyRegion = "iad"
+	flySize   = "shared-cpu-2x"
 )
 
 func (Fly) Name() string { return "fly" }
@@ -152,7 +155,7 @@ func (f Fly) Create(ctx context.Context, name string, ttl time.Duration, progres
 		progress("creating a Fly Machine in " + app)
 	}
 	_, err = fly(ctx, "machine", "run", flyImage, "-a", app, "--detach",
-		"--region", cmp.Or(f.Region, "iad"), "--vm-size", cmp.Or(f.Size, "shared-cpu-2x"), "--vm-memory", strconv.Itoa(cmp.Or(f.Memory, 2048)),
+		"--region", cmp.Or(f.Region, flyRegion), "--vm-size", cmp.Or(f.Size, flySize), "--vm-memory", strconv.Itoa(cmp.Or(f.Memory, 2048)),
 		// Its main process is the timer, and a Machine whose main process
 		// ended is destroyed.
 		"--rm", "--restart", "no", "--entrypoint", "sleep",

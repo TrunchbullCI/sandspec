@@ -343,6 +343,11 @@ a script. `Scenario.Compare` does that for several of them.
 - Only the contender is installed, so a script needs no key.
 - Every attempt gets a new VM. A reset between attempts is clean, but shares a kernel
   and whatever an agent may have done to it. A host that cannot give a new one is refused.
+- The results are one folder, described in [RESULTS.md](RESULTS.md). Secrets are removed from
+  an attempt before anyone gets it, also from what `Run` and `Compare` return.
+- The fingerprint in it covers the program's source, `go.mod`, `go.sum` and the lock file. When
+  the running program may not be that source there is none, because a wrong one would make
+  different scenarios look the same.
 - Attempt n has the same seed for everyone, and everyone's first attempt goes before
   anyone's second, so a run that was stopped is still a fair one.
 - An attempt that broke has an error and no grade. It counts for nobody.

@@ -186,6 +186,11 @@ with scripts, which are free: `--try repair='...' --try nothing=true`. Attempts 
 say nothing about the agent; report them separately. A cost that says `unknown` was not
 reported by the agent and is not zero.
 
+`compare` writes one folder: read `result.json` in it first. Its files are described in
+RESULTS.md of the library. API keys are removed from them. Mark any other secret that you put
+in the sandbox with `sandbox.Secret(value)`, and use made-up values where you can, because
+one that the agent has changed is not found.
+
 Without a scenario, `go run . run` runs the harness once in a sandbox that is up, if it
 has a `Goal` of its own.
 `sim` exits with 1 unless every attempt passed; the text says whether it failed or

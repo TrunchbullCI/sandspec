@@ -69,6 +69,8 @@ type Attempt struct {
 	Duration    time.Duration                    `json:"duration_ns"`
 	Log         *Log                             `json:"-"`
 	Err         error                            `json:"-"`
+
+	scene *scene // of a Scenario
 }
 
 // PlayerStats counts what one participant did.

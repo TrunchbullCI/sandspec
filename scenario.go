@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TrunchbullCI/sandspec/internal/redact"
 	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
@@ -22,7 +23,10 @@ import (
 // then the world responds. In [Dynamic] mode the sandbox keeps running while
 // the agent thinks.
 type Scenario struct {
-	Name    string
+	Name string
+	// Version is for people, such as "3". Results also have a fingerprint of
+	// the source, which changes by itself.
+	Version string
 	Sandbox *sandbox.Sandbox
 	Mode    Mode
 	// Goal is what every participant is asked to do, whichever agent it is.
@@ -346,7 +350,7 @@ func (s Scenario) simulation(w *scenarioWorld) Simulation[Command, Screen] {
 	}
 	w.scenario, w.commandTimeout = s, limit
 	sim := Simulation[Command, Screen]{
-		Name: s.Name, Mode: s.Mode,
+		Name: s.Name, Version: s.Version, Mode: s.Mode,
 		World: InProcess(func() World[Command, Screen] { return w }),
 	}
 	for _, p := range s.Participants {
@@ -399,11 +403,13 @@ func (s Scenario) Run(ctx context.Context, host sandbox.Host, o Options, up sand
 	var errs []error
 	for i := range max(o.Attempts, 1) {
 		w := &scenarioWorld{ctx: ctx, live: live, fresh: i == 0, harnesses: map[string]sandbox.HarnessResult{}}
+		w.scene.asked, w.scene.stage = time.Now(), "sandbox"
 		sim := s.simulation(w)
 		sim.Grader = GradeFunc(func(r Record) (Grade, error) {
 			if err := w.finish(); err != nil {
 				return Grade{}, err
 			}
+			w.scene.stage = "grade"
 			grade, err := s.Grader(ctx, live, r)
 			// A grader takes a lost connection for a failed repair.
 			if lost := live.Ping(ctx); lost != nil && err == nil {
@@ -420,11 +426,21 @@ func (s Scenario) Run(ctx context.Context, host sandbox.Host, o Options, up sand
 		if len(w.harnesses) > 0 {
 			a.Harnesses = w.harnesses
 		}
-		a.Connections, _ = live.Connections(ctx)
-		_ = live.Transcript(ctx, false, func(e sandbox.RunEvent) { a.Transcript = append(a.Transcript, e) })
-		result.Attempts = append(result.Attempts, a)
 		if err != nil {
-			errs = append(errs, errors.Join(fmt.Errorf("attempt %d: %w", i+1, a.Err), w.finish()))
+			a.Err = errors.Join(a.Err, w.finish())
+		}
+		a.scene = w.scene.complete(ctx, live, &a)
+		// Nobody who gets this may have to think of the secrets in it.
+		secrets := live.Secrets()
+		for _, p := range s.Participants {
+			if m, ok := p.Agent.(Model); ok && m.KeyEnv != "" {
+				secrets = append(secrets, os.Getenv(m.KeyEnv))
+			}
+		}
+		a.clean(redact.New(secrets))
+		result.Attempts = append(result.Attempts, a)
+		if a.Err != nil {
+			errs = append(errs, fmt.Errorf("attempt %d: %w", i+1, a.Err))
 		}
 		if ctx.Err() != nil {
 			break
@@ -458,6 +474,7 @@ type scenarioWorld struct {
 	busy      bool
 	err       error
 	left      map[string]bool
+	scene     scene
 }
 
 func (w *scenarioWorld) stepped() bool {
@@ -477,6 +494,7 @@ func (w *scenarioWorld) Reset(s Setup) (Status, error) {
 		}
 	}
 	w.fresh = false
+	w.scene.stage = "play"
 	w.attempt, w.cancel = context.WithCancel(w.ctx)
 	w.fired = make([]bool, len(w.scenario.Events))
 	w.screens, w.checks, w.probing, w.left = map[string]*Screen{}, map[string]CheckRecord{}, map[string]bool{}, map[string]bool{}
@@ -496,6 +514,7 @@ func (w *scenarioWorld) Reset(s Setup) (Status, error) {
 			return Status{}, err
 		}
 	}
+	w.scene.began = time.Now()
 	return w.status(), nil
 }
 
@@ -506,6 +525,7 @@ func (w *scenarioWorld) happen(e Happening) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.happened = append(w.happened, e.Name)
+	w.scene.add(moment{kind: "event", name: e.Name})
 	return nil
 }
 
@@ -728,6 +748,7 @@ func (w *scenarioWorld) sample(name string, err error, at time.Duration) {
 	}
 	if c.Total == 0 || (failure == "") != (c.Failure == "") {
 		c.Since = at
+		w.scene.add(moment{kind: "check", name: name, ok: failure == "", detail: failure})
 	}
 	c.Total++
 	c.Failure = failure

@@ -38,6 +38,14 @@ type Contender struct {
 var contenderRE = regexp.MustCompile("^[a-z0-9]+(-[a-z0-9]+)*$")
 var notInName = regexp.MustCompile("[^a-z0-9]+")
 
+// seat finds a participant, or returns -1.
+func (s Scenario) seat(participant string) int {
+	if participant == "" && len(s.Participants) == 1 {
+		return 0
+	}
+	return slices.IndexFunc(s.Participants, func(p Participant) bool { return p.Name == participant })
+}
+
 // With returns the scenario with another agent in a seat. The participant may
 // be empty when there is only one.
 func (s Scenario) With(participant string, c Contender) (Scenario, error) {
@@ -47,10 +55,7 @@ func (s Scenario) With(participant string, c Contender) (Scenario, error) {
 	if s.Sandbox == nil {
 		return wrong("Sandbox is required")
 	}
-	seat := slices.IndexFunc(s.Participants, func(p Participant) bool { return p.Name == participant })
-	if participant == "" && len(s.Participants) == 1 {
-		seat = 0
-	}
+	seat := s.seat(participant)
 	if seat < 0 {
 		var names []string
 		for _, p := range s.Participants {
@@ -180,6 +185,9 @@ type CompareOptions struct {
 	Seed uint64
 	// TTL is how long each VM may live. The default is one hour.
 	TTL time.Duration
+	// Out is a new folder for the results, described in RESULTS.md. Nothing
+	// is written without it.
+	Out string
 	// Progress receives a line for every step.
 	Progress func(string)
 	// Finished receives every attempt when it is over, one at a time.
@@ -255,6 +263,13 @@ func (s Scenario) Compare(ctx context.Context, on host.Provider, contenders []Co
 		return nil, err
 	}
 
+	var out *folder
+	if o.Out != "" {
+		if out, err = newFolder(ctx, s, on, contenders, scenarios, result, o); err != nil {
+			return nil, err
+		}
+	}
+
 	var id [3]byte
 	_, _ = rand.Read(id[:])
 	base := s.Sandbox.Name()
@@ -290,7 +305,11 @@ func (s Scenario) Compare(ctx context.Context, on host.Provider, contenders []Co
 			mu.Lock()
 			defer mu.Unlock()
 			at.Attempts = append(at.Attempts, a)
-			for _, err := range []error{a.Err, err} {
+			var unsaved error
+			if out != nil {
+				unsaved = out.add(i, a)
+			}
+			for _, err := range []error{a.Err, err, unsaved} {
 				if err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", label, err))
 				}
@@ -310,7 +329,15 @@ func (s Scenario) Compare(ctx context.Context, on host.Provider, contenders []Co
 // runOnNew plays one attempt on a VM of its own. The error is about removing
 // the VM; that of the attempt is in it.
 func (s Scenario) runOnNew(ctx context.Context, vms host.Provider, name string, o Options, up sandbox.Options) (a Attempt, err error) {
+	asked := time.Now()
 	a = Attempt{Seed: o.Seed, End: EndError}
+	broke := func(stage string, err error) Attempt {
+		if ctx.Err() != nil {
+			stage = "stopped"
+		}
+		a.Err, a.scene = err, &scene{asked: asked, stage: stage}
+		return a
+	}
 	remove := func() error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
@@ -319,8 +346,7 @@ func (s Scenario) runOnNew(ctx context.Context, vms host.Provider, name string, 
 	vm, err := vms.Create(ctx, name, up.TTL, up.Progress)
 	if err != nil {
 		_ = remove() // there is nothing to remove, unless it was interrupted
-		a.Err = fmt.Errorf("create a VM: %w", err)
-		return a, nil
+		return broke("host", fmt.Errorf("create a VM: %w", err)), nil
 	}
 	defer func() {
 		if err = remove(); err != nil {
@@ -329,8 +355,9 @@ func (s Scenario) runOnNew(ctx context.Context, vms host.Provider, name string, 
 	}()
 	r, err := s.Run(ctx, vm, o, up)
 	if r == nil || len(r.Attempts) == 0 {
-		a.Err = err
-		return a, nil
+		return broke("sandbox", err), nil
 	}
-	return r.Attempts[0], nil
+	a = r.Attempts[0]
+	a.scene.asked = asked
+	return a, nil
 }

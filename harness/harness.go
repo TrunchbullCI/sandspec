@@ -40,6 +40,20 @@ func Named(name, version string) (Agent, error) {
 	return nil, fmt.Errorf("there is no built-in agent %q, only claude-code, codex and pi", name)
 }
 
+// Describe returns what to call an agent, and its version.
+func Describe(a Agent) (title, version string) {
+	switch a := a.(type) {
+	case ClaudeCode:
+		return "Claude Code", a.Version
+	case Codex:
+		return "Codex", a.Version
+	case Pi:
+		return "Pi", a.Version
+	}
+	pkg, _ := a.Install("amd64")
+	return a.Name(), pkg.Version
+}
+
 // Package is a tarball that holds a ready program. It comes from the npm
 // registry, or from URL when that is set.
 type Package struct {

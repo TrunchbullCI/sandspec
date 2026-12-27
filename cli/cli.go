@@ -568,21 +568,18 @@ func (a *app) compare(ctx context.Context, scenarios []sim.Scenario, args []stri
 		contenders = append(contenders, c)
 	}
 	out := resultsDir(o.out, s.Name)
-	var saved []error
 	result, err := s.Compare(ctx, a.provider, contenders, sim.CompareOptions{
-		Participant: o.participant, Attempts: o.attempts, Parallel: parallel, TTL: o.ttl, Progress: a.say,
+		Participant: o.participant, Attempts: o.attempts, Parallel: parallel, TTL: o.ttl, Out: out, Progress: a.say,
 		Finished: func(name string, t sim.Attempt) {
 			fmt.Fprintf(a.out, "%s, attempt %d: %s\n", name, t.Number, verdict(t))
-			dir := filepath.Join(out, name)
-			saved = append(saved, os.MkdirAll(dir, 0o755), save(dir, t))
 		},
 	})
 	if result == nil {
 		return err
 	}
 	a.table(result)
-	fmt.Fprintln(a.out, "logs are in", out)
-	return errors.Join(append(saved, err)...)
+	fmt.Fprintln(a.out, "results are in", out)
+	return err
 }
 
 // table shows the contenders side by side. What an agent did not report is
