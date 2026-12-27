@@ -295,3 +295,11 @@ tests; set `SIMBOX_TEST_STUB` to its address.
 The programs in the sandbox and the `fly`, `aws`, `gcloud`, `ssh` and `limactl` commands
 are used as they are, so there is no cloud SDK and this tool never handles cloud
 credentials. There is no Docker and no containerd.
+
+## License
+
+[MIT](LICENSE). The modules above keep their own licenses, which are Apache 2.0, MIT and
+BSD. The coding agents and packages that you install in a sandbox have theirs.
+
+To report a security problem, use "Report a vulnerability" on the repository's Security
+page instead of an issue.
