@@ -451,9 +451,8 @@ func (c *checker) checkHarnesses() {
 		if u := c.users[h.User]; !u.Agent {
 			c.fail("%s: User must name a User with Agent set, not %q", what, h.User)
 		}
-		c.add(what, checkPath(h.Dir))
-		if strings.TrimSpace(h.Goal) == "" {
-			c.fail("%s needs a Goal", what)
+		if h.Dir != "" {
+			c.add(what, checkPath(h.Dir))
 		}
 		if h.Key.IsZero() {
 			c.fail("%s needs a Key, such as harness.KeyFromEnv(\"ANTHROPIC_API_KEY\")", what)

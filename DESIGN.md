@@ -129,7 +129,6 @@ sandbox.Harness{
 	User:    "ops",
 	Dir:     "/srv/shop",
 	Context: "You are on call for this shop.",  // CLAUDE.md or AGENTS.md
-	Goal:    "The shop is down. Get http://localhost/ to answer 200.",
 	Model:   "claude-sonnet-5-6", // required, a full name
 	Skills:  skills, // an fs.FS of Agent Skills folders
 	MCP:     []harness.MCPServer{{Name: "docs", Command: []string{"docs-mcp"}}},
@@ -138,6 +137,9 @@ sandbox.Harness{
 	Key:     harness.KeyFromEnv("ANTHROPIC_API_KEY"), // read on your side, never sent inside
 }
 ```
+
+The task is not here: it is the `Goal` of the scenario, because the same task goes to
+every agent. A harness that runs without a scenario has a `Goal` of its own.
 
 The harness talks to an address on the sandbox's gateway. A proxy there, outside
 the sandbox, adds the key and forwards the few requests the harness needs to the
@@ -252,6 +254,7 @@ go run . fetch /srv/shop out/  copy files out
 go run . open 80               open a port of the sandbox on your computer
 go run . reset                 go back to a clean copy
 go run . sim keep-it-up        play a scenario on a host of its own
+go run . compare keep-it-up    play it with several agents, each attempt on a new VM
 go run . down                  destroy the host
 simbox list | down --all       only what this tool created
 ```
@@ -272,10 +275,10 @@ var FixTheShop = sim.Scenario{
 	Name:    "fix-the-shop",
 	Sandbox: Shop,
 	Mode:    sim.TurnBased{MaxSteps: 15, ActionTimeout: 2 * time.Minute},
+	Goal:    "The shop does not answer on port 80. Fix it, and keep it fixed.",
 	Participants: []sim.Participant{{
 		Name: "operator", User: "ops",
-		Instructions: "The shop does not answer on port 80. Fix it, and keep it fixed.",
-		Agent:        sim.Model{BaseURL: "https://api.example.com/v1", Name: "some-model", KeyEnv: "API_KEY"},
+		Agent: sim.Model{BaseURL: "https://api.example.com/v1", Name: "some-model", KeyEnv: "API_KEY"},
 	}},
 	Events: []sim.Happening{
 		// Without a turn these happen before the first one. The agent has a
@@ -326,6 +329,27 @@ fire early after a long thought.
 
 The grader runs in your program, after the agent is stopped. It looks at files,
 services and ports as root, through the same connection.
+
+### Comparing agents
+
+A participant is a seat with a user. Its `Agent` is the default, and
+`Scenario.With` gives the seat to a `Contender`: a harness with a model, a `sim.Model`, or
+a script. `Scenario.Compare` does that for several of them.
+
+- The declared harness is a template. Its folder, context, skills, MCP servers and
+  limits pass to the contender. Its key, address and other models pass only to the same
+  provider, so a key never reaches a different one. `Tools` and `Rules` that do not fit
+  are an error, because a comparison must not lose a limit without a word.
+- Only the contender is installed, so a script needs no key.
+- Every attempt gets a new VM. A reset between attempts is clean, but shares a kernel
+  and whatever an agent may have done to it. A host that cannot give a new one is refused.
+- Attempt n has the same seed for everyone, and everyone's first attempt goes before
+  anyone's second, so a run that was stopped is still a fair one.
+- An attempt that broke has an error and no grade. It counts for nobody.
+
+A Lima VM takes too long to create for this, so each attempt gets a copy of one that is
+turned off. Copies share its disk blocks and its cached packages. No agent has root in the VM it
+is copied from, but it is not a freshly installed one.
 
 ## Isolation
 

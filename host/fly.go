@@ -60,6 +60,8 @@ func fly(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func (f Fly) app(ctx context.Context) (string, error) {
+	shared.Lock()
+	defer shared.Unlock()
 	app, err := flyApp()
 	if err != nil || app != "" {
 		return app, err

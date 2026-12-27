@@ -14,8 +14,8 @@ cost.
 1. **Ask before spending more than $0.25 in total on machines.** A default Fly
    Machine costs about $0.02 an hour, so one sandbox for an hour or two needs no
    question. State the size, time and estimate when you do ask.
-2. **Always ask before a real model run.** `run` without a command, and `sim` with
-   a harness or a `Model`, spend money on the user's API key. Say which model, how
+2. **Always ask before a real model run.** `run` without a command, `sim` with
+   a harness or a `Model`, and `compare --agent` spend money on the user's API key. Say which model, how
    many attempts and what limits it, and give an estimate. A yes covers what you
    described and nothing more.
 3. **Never apply setup to the user's own machine.** Use `--host fly`, or `--host
@@ -99,7 +99,7 @@ Things that go wrong most often:
   try its repair. Grade by running the job again on new data.
 
 For a task to solve, declare a `sim.Scenario`: `Events` break things, `Participants`
-act, `Grader` decides. A harness is `sim.Harness("claude-code")`,
+act, `Goal` tells them what to do, `Grader` decides. A harness is `sim.Harness("claude-code")`,
 `sim.Harness("codex")` or `sim.Harness("pi")` and takes one turn, so use
 `TurnBased{MaxSteps: 1}`.
 Events without a time or turn happen first, in the order listed. Grade from outside
@@ -172,7 +172,22 @@ harness's own event stream, and the events and grade. Without `--keep` the host 
 removed afterwards. With it, `logs`, `logs --network` and `fetch PATH DIR` still
 work, for the last attempt. End with `go run . down`.
 
-Without a scenario, `go run . run` runs the harness once in a sandbox that is up.
+To compare agents, name each with its model. Every attempt gets a new VM, so `--ttl` is
+for one attempt, and `--host ssh` does not work:
+
+```sh
+go run . compare fix-nginx --attempts 5 --parallel 3 --ttl 1h \
+  --agent claude-code=claude-sonnet-5-6 --agent codex=gpt-6.2-sol
+```
+
+The estimate in the question is then agents x attempts x the cost of one, plus the
+machines. Each provider needs its own key in the environment. Prove the grader first
+with scripts, which are free: `--try repair='...' --try nothing=true`. Attempts under BROKE
+say nothing about the agent; report them separately. A cost that says `unknown` was not
+reported by the agent and is not zero.
+
+Without a scenario, `go run . run` runs the harness once in a sandbox that is up, if it
+has a `Goal` of its own.
 `sim` exits with 1 unless every attempt passed; the text says whether it failed or
 broke.
 

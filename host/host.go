@@ -48,6 +48,18 @@ type Cleaner interface {
 	Clean(ctx context.Context) error
 }
 
+// Fresh returns a provider that creates a new VM for each name, which no agent
+// has used before. It fails for a host that is a single machine.
+func Fresh(p Provider) (Cleaner, error) {
+	switch p := p.(type) {
+	case Cleaner:
+		return p, nil
+	case Lima:
+		return limaCopies{p}, nil
+	}
+	return nil, fmt.Errorf("%s is a single machine, and every attempt needs a new VM; use fly, aws, gcp or lima", p.Name())
+}
+
 // Entry is one VM in a list.
 type Entry struct {
 	Name     string
@@ -62,11 +74,26 @@ const (
 	remoteHelper  = "/usr/local/bin/simbox"
 )
 
+// helpers holds what this program has compiled. VMs are created in parallel,
+// and none may copy a file that is being written.
+var helpers = struct {
+	sync.Mutex
+	built map[string]string
+}{built: map[string]string{}}
+
+// shared is held while something is created that all VMs of a provider use.
+var shared sync.Mutex
+
 // helper returns the helper for a Linux architecture. SIMBOX_HELPER_<ARCH>
 // names a ready one; otherwise it is compiled with the Go toolchain from the
 // module that the calling program uses.
 func helper(ctx context.Context, arch string) (string, error) {
 	if p := os.Getenv("SIMBOX_HELPER_" + strings.ToUpper(arch)); p != "" {
+		return p, nil
+	}
+	helpers.Lock()
+	defer helpers.Unlock()
+	if p := helpers.built[arch]; p != "" {
 		return p, nil
 	}
 	cache, err := os.UserCacheDir()
@@ -86,6 +113,7 @@ func helper(ctx context.Context, arch string) (string, error) {
 		}
 		return "", err
 	}
+	helpers.built[arch] = out
 	return out, nil
 }
 

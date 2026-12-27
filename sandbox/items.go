@@ -256,12 +256,13 @@ func (d Destination) UDP() Destination { d.udp = true; return d }
 
 // Harness installs a coding agent and says how to run it.
 type Harness struct {
-	Agent harness.Agent // harness.ClaudeCode or harness.Codex
+	Agent harness.Agent // harness.ClaudeCode, harness.Codex or harness.Pi
 	User  string        // a User with Agent set
-	Dir   string        // where it works
+	Dir   string        // where it works; the user's home by default
 	// Context is standing guidance, given through the harness's own file.
 	Context string
-	// Goal is the task.
+	// Goal is the task, for a harness that runs without a scenario. The Goal
+	// of a scenario takes its place.
 	Goal string
 	// Model is required. The key works for no other, except OtherModels.
 	Model string

@@ -92,6 +92,46 @@ Machine. With `--try true`, which does nothing, it fails. With a real key and wi
 `--try`, Claude Code does the work and the provider charges you. The one run measured so
 far took 5 requests and cost about $0.07.
 
+### Compare agents
+
+The scenario says what to do, and the agent is chosen when you start it. `compare` plays
+one scenario with several agents, several times each, and every attempt gets a new VM
+that is removed afterwards:
+
+```sh
+go run ./skills/linux-sandbox/example compare fix-nginx --attempts 5 --parallel 3 \
+  --agent claude-code=claude-sonnet-5-6 --agent codex=gpt-6.2-sol --agent pi=openrouter/z-ai/glm-5
+```
+
+Each `--agent` spends money on your key for that provider: `ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY` or `OPENROUTER_API_KEY`. Scripts are free and need no key, so try the
+grader with them first:
+
+```sh
+go run ./skills/linux-sandbox/example compare fix-nginx --attempts 2 --parallel 2 \
+  --try nothing=true --try repair="sed 's/listen 80$/listen 80;/' /srv/web/nginx.conf > /tmp/new && cat /tmp/new > /srv/web/nginx.conf; systemctl restart web"
+```
+
+It ends with one line for each agent:
+
+```text
+AGENT    PASSED  MEAN SCORE  MEAN TIME  REQUESTS  TOKENS IN  OUT  COST  BROKE
+nothing  0 of 2  0.00        1s         -         -          -    -     0
+repair   2 of 2  1.00        1.1s       -         -          -    -     0
+```
+
+- An attempt counts under BROKE, and not in the averages, when the machine, an event or
+  the grader failed. That says nothing about the agent.
+- A cost is the agent's own estimate, and `unknown` when it gives none, as Codex does.
+- The new agent takes over the user, folder, context, skills, MCP servers and limits of
+  the harness that the sandbox declares. A limit that does not fit it is an error.
+- `--agent claude-code` without a model takes the harness as it is declared.
+- `compare` works on `fly`, `aws`, `gcp` and `lima`. An SSH host is one machine, so it
+  is refused. On Lima every attempt gets a copy of the `simbox` VM, which has to be
+  free for that and is turned off.
+
+In Go this is `Scenario.Compare`, which also takes a `sim.Model` or an agent of yours.
+
 ### More
 
 - [examples/shop](examples/shop/main.go) is a full example with two scenarios.
@@ -137,7 +177,9 @@ With `lima` and `ssh` the end of `--ttl` and `down` remove the sandbox. The VM s
 the helper in `/usr/local/bin/simbox` and cached packages in `/var/lib/simbox`.
 
 A declaration is never applied to the machine you run the commands on. `go tool simbox
-list` and `go tool simbox down --all` touch only what this tool created.
+list` and `go tool simbox down --all` touch only what this tool created. If `compare` was
+killed, they show and remove its VMs too. A Lima copy turns itself off after `--ttl`, but its
+disk stays until `down --all`.
 
 ## Proxies
 

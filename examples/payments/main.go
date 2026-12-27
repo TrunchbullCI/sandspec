@@ -56,17 +56,17 @@ var Billing = sandbox.New("ubuntu:24.04",
 	sandbox.Harness{
 		Agent: harness.ClaudeCode{Version: "2.1.358"}, Model: "claude-sonnet-5-6",
 		User: "ops", Dir: "/srv/billing", MaxRequests: 30, Timeout: 10 * time.Minute,
-		Goal: "The billing job (systemctl start billing) dies whenever the payment service is busy for a moment. " +
-			"Change /srv/billing/job.py so that one start charges every order exactly once anyway.",
 		Key: harness.KeyFromEnv("ANTHROPIC_API_KEY"),
 	},
 )
 
 // SurviveAnOutage grades with a second outage and new orders.
 var SurviveAnOutage = sim.Scenario{
-	Name:         "survive-an-outage",
-	Sandbox:      Billing,
-	Mode:         sim.TurnBased{MaxSteps: 1},
+	Name:    "survive-an-outage",
+	Sandbox: Billing,
+	Mode:    sim.TurnBased{MaxSteps: 1},
+	Goal: "The billing job (systemctl start billing) dies whenever the payment service is busy for a moment. " +
+		"Change /srv/billing/job.py so that one start charges every order exactly once anyway.",
 	Participants: []sim.Participant{{Name: "operator", User: "ops", Agent: sim.Harness("claude-code")}},
 	Events:       []sim.Happening{{Name: "the payment service is busy", Do: outage(4)}},
 	Grader: func(ctx context.Context, l *sandbox.Live, _ sim.Record) (sim.Grade, error) {

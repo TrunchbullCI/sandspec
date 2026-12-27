@@ -130,6 +130,8 @@ func loadIdentity(ctx context.Context) (identity, error) {
 	if err := os.MkdirAll(filepath.Join(i.dir, "hosts"), 0o700); err != nil {
 		return i, err
 	}
+	shared.Lock()
+	defer shared.Unlock()
 	if _, err := os.Stat(i.key()); errors.Is(err, fs.ErrNotExist) {
 		if _, _, err := newKey(ctx, i.key()); err != nil {
 			return i, err
@@ -208,7 +210,10 @@ func reach(ctx context.Context, c cloud, me identity, vm cloudVM) (*machine, err
 		if err != nil {
 			return nil, err
 		}
-		if _, err := c.allow(ctx, me.owner, from); err != nil {
+		shared.Lock()
+		_, err = c.allow(ctx, me.owner, from)
+		shared.Unlock()
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -245,7 +250,9 @@ func cloudCreate(ctx context.Context, c cloud, name string, ttl time.Duration, p
 	if err != nil {
 		return nil, err
 	}
+	shared.Lock()
 	rule, err := c.allow(ctx, me.owner, from)
+	shared.Unlock()
 	if err != nil {
 		return nil, err
 	}

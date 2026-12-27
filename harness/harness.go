@@ -2,7 +2,9 @@
 package harness
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 )
@@ -22,6 +24,20 @@ type Agent interface {
 	Provider(model string) (Provider, error)
 	// Summary reads the result of a run from its standard output.
 	Summary(stdout []byte) Summary
+}
+
+// Named returns a built-in agent by its Name. Without a version it is the one
+// that this version of the library was tested with.
+func Named(name, version string) (Agent, error) {
+	switch name {
+	case "claude-code":
+		return ClaudeCode{Version: cmp.Or(version, "2.1.358")}, nil
+	case "codex":
+		return Codex{Version: cmp.Or(version, "0.180.0")}, nil
+	case "pi":
+		return Pi{Version: cmp.Or(version, "1.12.0")}, nil
+	}
+	return nil, fmt.Errorf("there is no built-in agent %q, only claude-code, codex and pi", name)
 }
 
 // Package is a tarball that holds a ready program. It comes from the npm
@@ -83,6 +99,7 @@ type Provider struct {
 	Model    string   // its name in requests
 	Header   string   // carries the key
 	Prefix   string   // before the key
+	KeyEnv   string   // the variable that usually holds the key
 }
 
 // Summary is what an agent said about its own run.

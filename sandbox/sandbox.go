@@ -49,6 +49,25 @@ func (s *Sandbox) Harnesses() []string {
 	return names
 }
 
+// Harness returns the declared harness with that name.
+func (s *Sandbox) Harness(name string) (Harness, bool) {
+	for _, h := range s.spec.harnesses {
+		if h.Agent != nil && h.Agent.Name() == name {
+			return h, true
+		}
+	}
+	return Harness{}, false
+}
+
+// Without returns a copy without the harnesses of those names.
+func (s *Sandbox) Without(harnesses ...string) *Sandbox {
+	c := &Sandbox{s.spec.clone()}
+	c.spec.harnesses = slices.DeleteFunc(c.spec.harnesses, func(h Harness) bool {
+		return h.Agent != nil && slices.Contains(harnesses, h.Agent.Name())
+	})
+	return c
+}
+
 // Agents names the users that an agent may be.
 func (s *Sandbox) Agents() []string {
 	var names []string

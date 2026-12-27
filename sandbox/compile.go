@@ -538,7 +538,7 @@ func (s *spec) polkit(agents []string) string {
 func (s *spec) job(i int, h Harness) (harness.Job, error) {
 	pkg, err := h.Agent.Install("amd64") // only for the program's path
 	return harness.Job{
-		Home: s.home(h.User), Dir: h.Dir, Context: h.Context, Goal: h.Goal, Model: h.Model, OtherModels: h.OtherModels,
+		Home: s.home(h.User), Dir: cmpOr(h.Dir, s.home(h.User)), Context: h.Context, Goal: h.Goal, Model: h.Model, OtherModels: h.OtherModels,
 		Skills: h.Skills, MCP: h.MCP, Tools: h.Tools, MaxTurns: h.MaxTurns,
 		Proxy: fmt.Sprintf("http://%s:%d", wire.Gateway, proxyPort+i), Program: pkg.Program,
 	}, err

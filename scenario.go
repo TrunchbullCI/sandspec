@@ -1,11 +1,13 @@
 package sim
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +25,9 @@ type Scenario struct {
 	Name    string
 	Sandbox *sandbox.Sandbox
 	Mode    Mode
+	// Goal is what every participant is asked to do, whichever agent it is.
+	// Instructions of a [Participant] are added to it.
+	Goal string
 	// Participants need a User with Agent set in the sandbox. Their Agent
 	// acts with [Command] and sees a [Screen], or is a [Harness].
 	Participants []Participant
@@ -234,8 +239,48 @@ func (h harnessAgent) Usage() Usage {
 
 const probeTimeout = 2 * time.Second
 
+// ready passes the goal on to the agents.
+func (s Scenario) ready() Scenario {
+	s.Participants = slices.Clone(s.Participants)
+	for i, p := range s.Participants {
+		name, ok := p.Agent.(Harness)
+		if !ok {
+			s.Participants[i].Instructions = paragraphs(s.Goal, p.Instructions)
+			continue
+		}
+		if s.Sandbox == nil {
+			continue
+		}
+		if h, ok := s.Sandbox.Harness(string(name)); ok {
+			h.Goal = paragraphs(cmp.Or(s.Goal, h.Goal), p.Instructions)
+			s.Sandbox = s.Sandbox.Without(string(name)).With(h)
+		}
+		s.Participants[i].Instructions = ""
+	}
+	s.Goal = ""
+	return s
+}
+
+func paragraphs(parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return strings.TrimSpace(s) == "" }), "\n\n")
+}
+
+// CheckKeys reports API keys that cannot be read, before anything costs money.
+func (s Scenario) CheckKeys() error {
+	errs := []error{s.Sandbox.CheckKeys()}
+	for _, p := range s.Participants {
+		if m, ok := p.Agent.(Model); ok && (m.BaseURL == "" || m.Name == "") {
+			errs = append(errs, fmt.Errorf("participant %q: Model needs BaseURL and Name", p.Name))
+		} else if ok && m.KeyEnv != "" && os.Getenv(m.KeyEnv) == "" {
+			errs = append(errs, fmt.Errorf("participant %q: the environment variable %s is not set", p.Name, m.KeyEnv))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Validate reports every mistake it can find without running anything.
 func (s Scenario) Validate() error {
+	s = s.ready()
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	if s.Sandbox == nil {
@@ -274,6 +319,8 @@ func (s Scenario) Validate() error {
 		if h, ok := p.Agent.(Harness); ok && s.Sandbox != nil {
 			if all := s.Sandbox.Harnesses(); !slices.Contains(all, string(h)) {
 				fail("participant %q: the sandbox declares no harness %q, only %q", p.Name, string(h), all)
+			} else if d, _ := s.Sandbox.Harness(string(h)); d.Goal == "" {
+				fail("Goal is required")
 			}
 		}
 		if _, ok := p.Agent.(Harness); ok && dynamic && d.withDefaults().Clock != (WallClock{}) {
@@ -336,6 +383,7 @@ func (s Scenario) Run(ctx context.Context, host sandbox.Host, o Options, up sand
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
+	s = s.ready()
 	live, err := s.Sandbox.Up(ctx, host, up)
 	if err != nil {
 		return nil, err
@@ -356,7 +404,12 @@ func (s Scenario) Run(ctx context.Context, host sandbox.Host, o Options, up sand
 			if err := w.finish(); err != nil {
 				return Grade{}, err
 			}
-			return s.Grader(ctx, live, r)
+			grade, err := s.Grader(ctx, live, r)
+			// A grader takes a lost connection for a failed repair.
+			if lost := live.Ping(ctx); lost != nil && err == nil {
+				err = fmt.Errorf("the grader could not finish: %w", lost)
+			}
+			return grade, err
 		})
 		one, err := sim.Run(ctx, Options{Seed: o.Seed + uint64(i), Backend: o.Backend})
 		if one == nil {

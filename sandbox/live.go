@@ -277,6 +277,12 @@ func (l *limited) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Ping reports whether the host still answers.
+func (l *Live) Ping(ctx context.Context) error {
+	_, err := l.client.info(ctx)
+	return err
+}
+
 // Shell runs a script as root and returns its output. A script that fails is
 // an error.
 func (l *Live) Shell(ctx context.Context, script string) (string, error) {
@@ -582,6 +588,9 @@ func (l *Live) RunHarness(ctx context.Context, name string, out io.Writer) (Harn
 		return HarnessResult{}, fmt.Errorf("there is no harness %q; %d are declared", name, len(s.harnesses))
 	}
 	h := s.harnesses[at]
+	if strings.TrimSpace(h.Goal) == "" {
+		return HarnessResult{}, fmt.Errorf("Harness %s needs a Goal; a Scenario can have it instead", h.Agent.Name())
+	}
 	job, err := s.job(at, h)
 	if err != nil {
 		return HarnessResult{}, err
@@ -605,7 +614,7 @@ func (l *Live) RunHarness(ctx context.Context, name string, out io.Writer) (Harn
 	}
 	began := time.Now()
 	r, err := l.run(ctx, Cmd{
-		User: h.User, Args: c.Args, Dir: h.Dir, Env: c.Env, Stdin: bytes.NewReader(c.Input), Stdout: stdout, Timeout: timeout,
+		User: h.User, Args: c.Args, Dir: job.Dir, Env: c.Env, Stdin: bytes.NewReader(c.Input), Stdout: stdout, Timeout: timeout,
 	}, wire.Exec{Kind: "harness", Proxy: h.Agent.Name(), Token: token})
 	got := HarnessResult{
 		Summary: h.Agent.Summary(output.Bytes()), Exit: r.Exit, Output: output.Bytes(), Stderr: r.Stderr,
