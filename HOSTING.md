@@ -41,7 +41,7 @@ a trial when many runs in parallel matter.
 
 Two other declarations, with a coding agent to install, took about 90 s.
 
-In Lima on a Mac mini a warm start takes 1.3 s and a reset 0.5 s.
+In Lima on a Mac with Apple silicon a warm start takes 1.3 s and a reset 0.5 s.
 
 Every new Machine builds from nothing. The next thing to do about that would be
 keeping built layers in Fly's registry or on a volume, or on boat.dev starting

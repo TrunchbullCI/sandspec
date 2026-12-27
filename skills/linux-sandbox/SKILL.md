@@ -34,20 +34,17 @@ cost.
 ### 1. Set up a module
 
 Needs Go 1.27.4 or newer (older ones from 1.21 download it), and for Fly the `fly` command, signed in (`fly auth
-whoami`). The library is in a private repository, so point to a local checkout. This file is
-in it, at `skills/linux-sandbox/SKILL.md`.
+whoami`). Start from the example that comes with the library.
 
 ```sh
 mkdir my-sandbox && cd my-sandbox && go mod init my-sandbox
-cp /path/to/checkout/skills/linux-sandbox/example/main.go .
-go mod edit -replace github.com/TrunchbullCI/sandspec=/path/to/checkout
-go mod edit -require github.com/TrunchbullCI/sandspec@v0.0.0
-go mod edit -tool github.com/TrunchbullCI/sandspec/cmd/simbox
+go get -tool github.com/TrunchbullCI/sandspec/cmd/simbox@latest
+cat "$(go list -m -f '{{.Dir}}' github.com/TrunchbullCI/sandspec)/skills/linux-sandbox/example/main.go" > main.go
 go mod tidy
 go run . check
 ```
 
-The `-tool` line is needed: the helper for the VM is compiled from your module. It
+`-tool` is needed: the helper for the VM is compiled from your module. It
 is cached in the user's cache directory, under `simbox`.
 
 ### 2. Write the declaration
@@ -84,7 +81,7 @@ Things that go wrong most often:
   `Tools` for Claude Code and Pi. `MaxRequests` and `Timeout` work for all.
 - **Pi's `Model` starts with a provider**: `anthropic/claude-sonnet-5-6`,
   `openai/...` or `openrouter/...`. `Key` has to be a key of that provider. See
-  `examples/pi` in the checkout.
+  `examples/pi` in the library's folder, which `go list` above prints.
 - **`Model` is required**, as a full name and not an alias such as `opus`. Name it in
   the question of step 4. The key works for no other model. If the task needs a
   smaller one for subagents, add it to `OtherModels`.
@@ -96,7 +93,7 @@ Things that go wrong most often:
   `sim.ChangeProxy("github")`.
 - **For an API that does not exist, or one that has to fail, use `sandbox.Reply`** in a
   `Proxy`: a status, a body, and if needed `.Delay(d)` and `.Max(n)`. Switch it with
-  `sim.ChangeProxy`. See `examples/payments` in the checkout.
+  `sim.ChangeProxy`. See `examples/payments` in the library's folder.
 - **A scheduled job is two items with one name:** a `Timer` and a `Service` with
   `Type: "oneshot"` and `Disabled: true`. A `Permission` to start it lets the agent
   try its repair. Grade by running the job again on new data.

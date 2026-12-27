@@ -445,9 +445,15 @@ func TestKilledLibrary(t *testing.T) {
 		}
 	}
 	leftovers(t, "deserted-marker")
-	if out, err := exec.Command("pgrep", "-x", "simbox").Output(); err == nil {
-		t.Errorf("a helper is still running: %s", out)
+	// Fly's init takes up to a second to clear away a process that has ended.
+	var running []byte
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var err error
+		if running, err = exec.Command("pgrep", "-x", "simbox").Output(); err != nil {
+			return
+		}
 	}
+	t.Errorf("a helper is still running: %s", running)
 }
 
 func TestMissingProtectionStopsTheRun(t *testing.T) {

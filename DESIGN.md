@@ -256,8 +256,8 @@ go run . down                  destroy the host
 simbox list | down --all       only what this tool created
 ```
 
-Every host destroys itself when its time is up, whether or not anyone is
-connected.
+When its time is up a sandbox ends, whether or not anyone is connected. A Fly, AWS or
+Google Cloud VM goes with it; a Lima or SSH one stays.
 
 ## Simulations
 

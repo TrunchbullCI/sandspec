@@ -1,12 +1,28 @@
 # sandspec
 
-A Go library that declares a Linux sandbox and runs agents in it.
+Declare a Linux sandbox in Go, run coding agents in it, and grade what they did.
 
-You declare packages, users, files, systemd services, network rules and coding
-agents. The library sets the sandbox up as root on a throwaway VM and checks that
-the result matches. Agents work in it as ordinary users and cannot become root.
-On top of that you can play scenarios, turn by turn or while the clock runs, and
-grade them.
+You list packages, users, files, systemd services, network rules and agents. sandspec
+sets all of it up on a throwaway VM and checks that the result matches. Agents such
+as Claude Code, Codex and Pi work in it as ordinary users: they cannot become root,
+reach only what you allow, and never see your API key. A scenario can break things
+while they work, and your own Go code decides whether they passed.
+
+**Status: early.** It works and is tested as the table under [Hosts](#hosts) says, but
+the API can still change between v0 versions.
+
+## What you need
+
+- macOS or Linux with Go. sandspec needs Go 1.27.4; any Go from 1.21 on downloads it by
+  itself.
+- One place to run sandboxes: a [Fly](https://fly.io) account, a Linux VM that you can
+  throw away, or [Lima](https://lima-vm.io) on a Mac, which is free.
+- An API key only when you run an agent with a real model. Everything below works
+  without one.
+
+## Quick start
+
+Save this as `main.go` in an empty folder:
 
 ```go
 package main
@@ -32,14 +48,48 @@ var Web = sandbox.New("ubuntu:24.04",
 func main() { cli.Main(Web) }
 ```
 
+Make it a module. The second line also adds the helper program that sandspec compiles
+and copies to the VM:
+
 ```sh
+go mod init web
+go get -tool github.com/TrunchbullCI/sandspec/cmd/simbox@latest
+go mod tidy
 go run . check                                # find mistakes without running anything
-go run . up --ttl 1h                          # on a new Fly Machine, one to two minutes
-go run . run --as ops -- curl -s localhost
-go run . open 80                              # look at the page in your browser
-go run . logs --network                       # everything it tried to reach
-go run . down
 ```
+
+Then start it. This uses Fly, so [install its command](https://fly.io/docs/flyctl/install)
+and sign in with `fly auth login` first. For another host add `--host` to each command,
+or set `SIMBOX_HOST` once.
+
+```sh
+go run . up --ttl 1h                          # on a new Fly Machine, one to two minutes
+go run . run --as ops -- curl -s localhost    # prints hello
+go run . logs --network                       # everything it tried to reach
+go run . open 80                              # look at the page in your browser, until Ctrl-C
+go run . down                                 # removes the Machine
+```
+
+An hour of this costs about $0.02. If you forget `down`, the Machine destroys itself
+after `--ttl`.
+
+### A scenario, without paying for a model
+
+In [this example](skills/linux-sandbox/example/main.go) Claude Code has to repair a web
+server. `--try` runs a script in its place, with the same access and the same grader:
+
+```sh
+git clone https://github.com/TrunchbullCI/sandspec && cd sandspec
+export ANTHROPIC_API_KEY=unused               # nothing is sent with --try
+go run ./skills/linux-sandbox/example sim fix-nginx --try \
+  "sed 's/listen 80$/listen 80;/' /srv/web/nginx.conf > /tmp/new && cat /tmp/new > /srv/web/nginx.conf; systemctl restart web"
+```
+
+It ends with `fix-nginx: 1 of 1 passed`. With `--try true`, which does nothing, it fails. With a real key and
+without `--try`, Claude Code does the work and the provider charges you. The one run
+measured so far took 5 requests and cost about $0.07.
+
+### More
 
 - [examples/shop](examples/shop/main.go) is a full example with two scenarios.
 - [examples/pi](examples/pi/main.go) is a test environment for the coding agent
@@ -47,36 +97,44 @@ go run . down
 - [examples/payments](examples/payments/main.go) has a made-up payment service that
   fails for a while and recovers.
 - [DESIGN.md](DESIGN.md) explains the API and why it is built this way.
-- [HOSTING.md](HOSTING.md) compares hosts, and says what AWS and Google Cloud need
-  and cost.
+- [HOSTING.md](HOSTING.md) compares hosts, and says what AWS and Google Cloud need.
 - [skills/linux-sandbox](skills/linux-sandbox/SKILL.md) is a skill that lets a
   coding agent write and run declarations.
 
-To use it in a module of your own, let Go fetch the private repository with your
-GitHub access (run `gh auth setup-git` once, or use an SSH `insteadOf` rule), then:
-
-```sh
-export GOPRIVATE=github.com/TrunchbullCI/sandspec
-go get github.com/TrunchbullCI/sandspec@main
-go get -tool github.com/TrunchbullCI/sandspec/cmd/simbox@main    # the helper for the VM is compiled from it
-```
-
 ## Hosts
 
-| `--host` | What it is | Needs |
-| --- | --- | --- |
-| `fly` (default) | A new Fly Machine that destroys itself after `--ttl` | the `fly` command, signed in |
-| `aws` | A new EC2 instance that terminates itself after `--ttl`. **Not yet run on AWS** | the `aws` command with credentials, a default VPC |
-| `gcp` | A new Compute Engine VM that Google Cloud deletes after `--ttl`. **Not yet run on Google Cloud** | the `gcloud` command, signed in, a project with a default network |
-| `ssh:user@host` | A throwaway VM of yours. Setup runs as root there | `--throwaway`, and root or passwordless sudo |
-| `lima` | A VM on a Mac, for development | `make lima` |
+| `--host` | What it is | Tested | Cost | Needs |
+| --- | --- | --- | --- | --- |
+| `fly` (default) | A new Fly Machine that destroys itself after `--ttl` | **yes** | about $0.02 an hour | the `fly` command, signed in |
+| `lima` | A VM on a Mac | **yes** | free; 3 GB of memory, up to 12 GB of disk | see below |
+| `ssh:user@host` | A Linux VM of yours that you can throw away | **yes** | whatever yours costs | see below |
+| `aws` | A new EC2 instance that terminates itself after `--ttl` | **no, never run on AWS** | about $0.05 an hour | the `aws` command with credentials, a default VPC |
+| `gcp` | A new Compute Engine VM that Google Cloud deletes after `--ttl` | **no, never run on Google Cloud** | about $0.04 an hour | the `gcloud` command, signed in, a project with the default network |
 
-The Go toolchain has to be installed where you run the commands, because the
-helper for the VM is compiled from this module.
+Prices are for the default size in December 2026, without outgoing traffic. The AWS and
+Google Cloud code is tested against stand-ins for those services only; expect small
+faults. Models are charged by their provider and are not included.
 
-A declaration is never applied to the machine you run the commands on. `simbox
-list` and `simbox down --all` (`go tool simbox`)
-touch only what this tool created.
+**Lima.** Install it with `brew install lima` and create the VM once, from the folder of
+your module. The first start downloads Ubuntu.
+
+```sh
+limactl create --tty=false --name=simbox "$(go list -m -f '{{.Dir}}' github.com/TrunchbullCI/sandspec)/lima/simbox.yaml"
+go run . up --host lima
+```
+
+`limactl stop simbox` frees the memory and `limactl delete simbox` the disk.
+
+**SSH.** Setup runs as root on that machine, so every command needs `--throwaway` or
+`SIMBOX_THROWAWAY=1`. The user must be root or have sudo without a password. Connect
+once with `ssh user@host` first: sandspec never asks for a password or accepts an
+unknown host key. Ubuntu 24.04 and 26.04 are tested.
+
+With `lima` and `ssh` the end of `--ttl` and `down` remove the sandbox. The VM stays, with
+the helper in `/usr/local/bin/simbox` and cached packages in `/var/lib/simbox`.
+
+A declaration is never applied to the machine you run the commands on. `go tool simbox
+list` and `go tool simbox down --all` touch only what this tool created.
 
 ## Proxies
 

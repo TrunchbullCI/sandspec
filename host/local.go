@@ -36,7 +36,7 @@ func (l Lima) Create(ctx context.Context, _ string, _ time.Duration, progress fu
 	case errors.Is(err, exec.ErrNotFound):
 		return nil, errors.New("Lima is not installed; run \"brew install lima\"")
 	case err != nil || status == "":
-		return nil, fmt.Errorf("there is no Lima instance %q; run \"make lima\" in the library's repository", name)
+		return nil, fmt.Errorf("there is no Lima instance %q; the README of sandspec says under \"Hosts\" how to create it", name)
 	case status != "Running":
 		if out, err := exec.CommandContext(ctx, "limactl", "start", "--tty=false", name).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("start Lima: %w: %s", err, out)
