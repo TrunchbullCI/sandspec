@@ -97,9 +97,9 @@ type tab struct {
 	events  chan event
 }
 
-func (c *Camera) tab(ctx context.Context, width, height int) (t *tab, err error) {
+func (c *Camera) tab(ctx context.Context, width, height int) (_ *tab, err error) {
 	b := c.browser
-	t = &tab{c: c, events: make(chan event, 1024)}
+	t := &tab{c: c, events: make(chan event, 1024)}
 	var made struct{ BrowserContextID, TargetID, SessionID string }
 	if err := b.call(ctx, "", "Target.createBrowserContext", map[string]any{"disposeOnDetach": true}, &made); err != nil {
 		return nil, err

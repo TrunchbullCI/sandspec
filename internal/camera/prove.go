@@ -196,6 +196,21 @@ func (c *Camera) sandboxed(ctx context.Context) error {
 			return fmt.Errorf("the browser was started with %s, which takes away protection", flag)
 		}
 	}
+	// A process gets its limits a moment after it starts, before it has a page.
+	return within(ctx, 3*time.Second, func() error { return c.confinedPages(ctx) })
+}
+
+// within repeats a check until it passes, or returns what is still wrong when
+// the time is up.
+func within(ctx context.Context, limit time.Duration, check func() error) error {
+	for end := time.Now().Add(limit); ; time.Sleep(20 * time.Millisecond) {
+		if err := check(); err == nil || ctx.Err() != nil || time.Now().After(end) {
+			return err
+		}
+	}
+}
+
+func (c *Camera) confinedPages(ctx context.Context) error {
 	var all struct {
 		ProcessInfo []struct {
 			Type string

@@ -192,6 +192,48 @@ func TestShoot(t *testing.T) {
 	}
 }
 
+// A page that the browser cannot set up is an error, and the next one works.
+func TestTabThatFails(t *testing.T) {
+	program, err := Find()
+	if err != nil {
+		t.Skip(err)
+	}
+	c, err := Open(t.Context(), program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if made, err := c.tab(t.Context(), -1, 600); err == nil {
+		made.close()
+		t.Error("a page of an impossible size was made")
+	}
+	made, err := c.tab(t.Context(), 800, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made.close()
+}
+
+// A process that is not confined yet gets a moment, and no more than that.
+func TestConfinedInTime(t *testing.T) {
+	open := func() error { return confined(t.Context(), os.Getpid()) }
+	if open() == nil {
+		t.Skip("this test runs with a system call filter of its own")
+	}
+	if err := within(t.Context(), 50*time.Millisecond, open); err == nil {
+		t.Error("a process that never gets its limits was accepted")
+	}
+	asked := 0
+	if err := within(t.Context(), 10*time.Second, func() error {
+		if asked++; asked < 4 {
+			return open()
+		}
+		return nil
+	}); err != nil || asked != 4 {
+		t.Errorf("asked %d times, %v", asked, err)
+	}
+}
+
 func TestHost(t *testing.T) {
 	for address, want := range map[string]string{
 		"http://localhost": "localhost:80", "http://localhost:8080/a?b=c": "localhost:8080",
