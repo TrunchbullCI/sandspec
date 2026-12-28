@@ -142,7 +142,7 @@ agent has changed, for example by encoding it, is not found.
 ### Film a page
 
 A scenario can name web pages in the sandbox to film, so that people who look at the results
-see what happened. It is optional, and has no part in the grade:
+see what happened. It is optional, and the grader does not see the pictures:
 
 ```go
 Views: []sim.View{{Name: "shop", Address: "http://localhost/"}},
@@ -172,6 +172,10 @@ What remains:
 
 - A mistake in Chrome that lets a page out of Chrome's own sandbox. Keep Chrome up to date, and
   use `--no-views` if that is too much to risk.
+- **Filming makes real requests.** It loads the page about once a second, with everything on it. A
+  site that counts visits, limits requests, writes when a page is loaded or is graded from its
+  access log can come out different when it is filmed. Use `--no-views` for such a scenario, or
+  give it no view.
 - A page can keep one processor core of this computer busy for as long as the attempt lasts.
 - An agent can see requests in its web server's log, and could show the camera something else
   than it shows the grader. A picture proves nothing, so grade with a `Grader`.

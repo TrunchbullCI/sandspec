@@ -17,8 +17,12 @@ import (
 )
 
 // View is a web page in the sandbox to film while a [Scenario] is played, for
-// people who look at the results. It has no part in the grade, and a camera
-// that fails does not change the attempt.
+// people who look at the results. The grader does not see the pictures, and a
+// camera that fails does not change the attempt.
+//
+// Filming loads the page about once a second, and those requests are real. Do
+// not film a site that counts visits, limits requests, writes when a page is
+// loaded or is graded from its access log.
 //
 // The page opens in the Google Chrome or Chromium of the computer that runs
 // this program. An agent may have made that page, so the browser gets an empty

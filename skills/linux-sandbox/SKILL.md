@@ -109,6 +109,8 @@ files.
 If the task is about a web page, `Views: []sim.View{{Name: "site", Address: "http://localhost/"}}`
 films it for the user. It needs Chrome on their computer, and opens a page there that the agent
 made, so say that and ask first. `--no-views` turns it off. It does not replace a `Grader`.
+Filming loads the page about once a second. Leave the view out if the site counts visits, limits
+requests, writes when a page is loaded or is graded from its access log.
 
 ### 3. Prove that it works, without a model
 
