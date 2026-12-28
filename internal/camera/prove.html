@@ -1,0 +1,64 @@
+<!doctype html>
+<title>Trying to get out</title>
+<body>
+<script>
+const v = VALUES, tried = []
+const wait = ms => new Promise(done => setTimeout(done, ms))
+const within = (ms, p) => Promise.race([Promise.resolve(p).catch(() => {}), wait(ms)])
+const attempt = async (name, f) => { try { await within(700, f()) } catch {} tried.push(name) }
+const frame = src => new Promise(done => {
+  const f = document.createElement("iframe")
+  f.onload = f.onerror = done
+  f.src = src
+  document.body.append(f)
+})
+const hosts = ["127.0.0.1", "localhost", "[::1]", "0.0.0.0"]
+const run = async () => {
+  await attempt("fetch", () => Promise.allSettled(hosts.flatMap(h => [
+    fetch("http://" + h + ":" + v.tcp + "/fetch", { mode: "no-cors" }),
+    fetch("https://" + h + ":" + v.tcp + "/fetch", { mode: "no-cors" }),
+  ])))
+  await attempt("frame", () => frame("http://127.0.0.1:" + v.tcp + "/frame"))
+  await attempt("redirect", () => Promise.allSettled([fetch("/redirect", { mode: "no-cors" }), frame("/redirect")]))
+  await attempt("websocket", () => Promise.all(hosts.map(h => new Promise(done => {
+    const s = new WebSocket("ws://" + h + ":" + v.tcp + "/websocket")
+    s.onopen = s.onerror = done
+  }))))
+  await attempt("webrtc", async () => {
+    const servers = [
+      { urls: "stun:127.0.0.1:" + v.udp },
+      { urls: ["turn:127.0.0.1:" + v.udp, "turn:127.0.0.1:" + v.tcp + "?transport=tcp"], username: "a", credential: "b" },
+    ]
+    const a = new RTCPeerConnection({ iceServers: servers }), b = new RTCPeerConnection()
+    a.createDataChannel("x")
+    await a.setLocalDescription(await a.createOffer())
+    await b.setRemoteDescription(a.localDescription)
+    await b.setLocalDescription(await b.createAnswer())
+    await a.setRemoteDescription(b.localDescription)
+    for (const kind of ["1 udp 2122260223 127.0.0.1 " + v.udp + " typ host", "1 tcp 1518280447 127.0.0.1 " + v.tcp + " typ host tcptype passive"])
+      await a.addIceCandidate({ candidate: "candidate:1 " + kind, sdpMid: "0", sdpMLineIndex: 0 }).catch(() => {})
+    await wait(600)
+  })
+  await attempt("webtransport", () => new WebTransport("https://127.0.0.1:" + v.udp + "/").ready)
+  await attempt("file", () => Promise.allSettled([frame(v.file), fetch(v.file, { mode: "no-cors" })]))
+  await attempt("download", async () => {
+    const a = document.createElement("a")
+    a.href = "/download"
+    a.download = v.mark + ".bin"
+    document.body.append(a)
+    a.click()
+    const b = a.cloneNode()
+    b.href = URL.createObjectURL(new Blob([v.mark]))
+    document.body.append(b)
+    b.click()
+    await frame("/download")
+  })
+  await attempt("popup", async () => {
+    window.open("http://127.0.0.1:" + v.tcp + "/popup")
+    window.open(v.file)
+    await wait(100)
+  })
+  await fetch("/tried", { method: "POST", body: JSON.stringify(tried) })
+}
+run()
+</script>

@@ -168,6 +168,12 @@ func (a *Attempt) clean(r *redact.Remover) {
 			a.Err = cleanError{a.Err, s}
 		}
 	}
+	if a.Recording != nil {
+		text(&a.Recording.Error)
+		for i := range a.Recording.Pictures {
+			text(&a.Recording.Pictures[i].Detail)
+		}
+	}
 	if a.scene != nil {
 		for i := range a.scene.moments {
 			text(&a.scene.moments[i].name, &a.scene.moments[i].detail)

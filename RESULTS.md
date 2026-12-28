@@ -4,8 +4,10 @@ A comparison plays one simulation with several agents, several times each, and w
 
 `compare --out DIR` writes it, or `CompareOptions.Out` in Go.
 
-**This version of the library does not film.** `views` is always empty, and `recording` and
-`files.view` are always null. Their format is described here so that readers can prepare for them.
+**An agent-made page is opened in a browser to film it.** If a scenario has `Views`, the library
+opens those pages in Chrome on the computer that runs it. [The README](README.md#film-a-page) says
+what that browser may do, and how to turn it off. The pictures in this folder show what an agent
+made, so treat them as you would any image from a stranger.
 
 ```text
 keep-it-up-20261227-213000/
@@ -60,7 +62,7 @@ keep-it-up-20261227-213000/
 | `goal` | string | what the agent is asked to do |
 | `events` | array | planned events: `name`, and when: `at_ms` or `turn`, both null for one before the start. An event with a condition can happen later than that, or never |
 | `checks` | array of strings | names of the checks |
-| `views` | array | what was filmed, empty when nothing was: `name` (lowercase letters, digits and dashes), `address` as seen in the sandbox, such as `http://localhost/`, `width` and `height` in pixels |
+| `views` | array | what was to be filmed, empty when nothing was: `name` (lowercase letters, digits and dashes), `address` as seen in the sandbox, such as `http://localhost/`, `width` and `height` in pixels |
 
 ### version
 
@@ -133,7 +135,7 @@ keep-it-up-20261227-213000/
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `status` | string | `complete`, `truncated` (a limit was reached, and what came later is missing) or `failed` (the camera broke; what it saw before that is there) |
+| `status` | string | `complete`, `truncated` (a limit was reached, and what came later is missing) or `failed` (the camera broke or was not used; what it saw before that is there) |
 | `error` | string or null | why it failed |
 | `pictures` | integer | image files |
 | `bytes` | integer | their size together |
@@ -192,14 +194,15 @@ What the world looked like, taken from outside the sandbox. The agent has no acc
 | --- | --- | --- |
 | `time`, `at_ms` | time, integer | as in `events.jsonl`. When the picture was taken |
 | `view` | string | a `simulation.views[].name` |
-| `state` | string | `page`: something answered, also with an error page. `no_answer`: nothing did |
+| `state` | string | `page`: something answered, also with an error page. `no_answer`: there was nothing to show, because nothing answered, the page was not drawn in time, or it led to another address |
 | `status` | integer or null | the HTTP status of the page |
-| `detail` | string or null | why there was no answer |
+| `detail` | string or null | why there was nothing to show |
 | `image` | object or null | null for `no_answer`, so the reader shows that in its own words |
 
 `image` has `path`, `sha256` and `bytes` like a file, and `media_type` (`image/webp`, `image/png` or `image/jpeg`), `width` and `height`. **Several lines can name the same image**, because a page that recovers often looks as it did before.
 
 - **An image file may be missing.** Whoever passed the folder on can leave pictures out; `view.jsonl` stays as it is. Say "picture left out" there, and do not refuse the folder. An image that is present must match its hash.
+- The page is opened anew about once a second, without cookies, so a page that needs a sign-in shows that. The last picture is taken as play ends, while grading may have begun.
 - Changes that come and go between two pictures are not seen. Use `events.jsonl` for exact times of checks and events.
 - A picture shows what the agent made of the page. Treat it as you would any image from a stranger, and make clear that its text is not yours.
 

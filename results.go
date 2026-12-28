@@ -51,7 +51,14 @@ type docSimulation struct {
 	Goal        string     `json:"goal"`
 	Events      []docEvent `json:"events"`
 	Checks      []string   `json:"checks"`
-	Views       []any      `json:"views"` // nothing is filmed yet
+	Views       []docView  `json:"views"`
+}
+
+type docView struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
 }
 
 type docMode struct {
@@ -128,7 +135,7 @@ type docAttempt struct {
 	Checks         map[string]docCheck `json:"checks"`
 	Usage          *docUsage           `json:"usage"`
 	SecretsRemoved int                 `json:"secrets_removed"`
-	Recording      any                 `json:"recording"` // nothing is filmed yet
+	Recording      *docRecording       `json:"recording"`
 	Files          docFiles            `json:"files"`
 }
 
@@ -147,6 +154,13 @@ type docCheck struct {
 	Passed  int     `json:"passed"`
 	Total   int     `json:"total"`
 	Failure *string `json:"failure"`
+}
+
+type docRecording struct {
+	Status   string  `json:"status"`
+	Error    *string `json:"error"`
+	Pictures int     `json:"pictures"`
+	Bytes    int     `json:"bytes"`
 }
 
 type docUsage struct {
@@ -171,6 +185,26 @@ type docFile struct {
 	SHA256    string `json:"sha256"`
 	Bytes     int    `json:"bytes"`
 	Truncated bool   `json:"truncated"`
+}
+
+// docPicture is a line of view.jsonl.
+type docPicture struct {
+	Time   time.Time `json:"time"`
+	AtMS   int64     `json:"at_ms"`
+	View   string    `json:"view"`
+	State  string    `json:"state"`
+	Status *int      `json:"status"`
+	Detail *string   `json:"detail"`
+	Image  *docImage `json:"image"`
+}
+
+type docImage struct {
+	Path      string `json:"path"`
+	SHA256    string `json:"sha256"`
+	Bytes     int    `json:"bytes"`
+	MediaType string `json:"media_type"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
 }
 
 // lineHead starts every line of events.jsonl.
@@ -253,7 +287,7 @@ func (s Scenario) describe(at int) docSimulation {
 		goal = h.Goal
 	}
 	hide := redact.New(s.Sandbox.Secrets())
-	d := docSimulation{Name: s.Name, Participant: p.Name, Goal: hide.Text(paragraphs(goal, p.Instructions)), Events: []docEvent{}, Checks: []string{}, Views: []any{}}
+	d := docSimulation{Name: s.Name, Participant: p.Name, Goal: hide.Text(paragraphs(goal, p.Instructions)), Events: []docEvent{}, Checks: []string{}, Views: []docView{}}
 	turns, turnBased := s.Mode.(TurnBased)
 	if turnBased {
 		d.Mode = docMode{Kind: "turn-based", MaxSteps: turns.withDefaults().MaxSteps}
@@ -278,6 +312,10 @@ func (s Scenario) describe(at int) docSimulation {
 	}
 	for _, c := range s.Checks {
 		d.Checks = append(d.Checks, hide.Text(c.Name))
+	}
+	for _, v := range s.Views {
+		w, h := v.size()
+		d.Views = append(d.Views, docView{v.Name, hide.Text(v.Address), w, h})
 	}
 	return d
 }
@@ -388,6 +426,29 @@ func (f *folder) add(contender int, a Attempt) error {
 	}
 	if output != nil {
 		d.Files.Output = save("output.jsonl", output, false)
+	}
+	if r := a.Recording; r != nil {
+		d.Recording = &docRecording{Status: r.Status, Error: known(r.Error)}
+		lines, saved := []any{}, map[string]*docFile{}
+		for _, p := range r.Pictures {
+			l := docPicture{Time: p.Time.UTC(), AtMS: p.Time.Sub(sc.began).Milliseconds(), View: p.View, State: "no_answer", Status: known(p.Status), Detail: known(p.Detail)}
+			if len(p.Image) > 0 {
+				sum := sha256.Sum256(p.Image)
+				name := path.Join("frames", hex.EncodeToString(sum[:8])+".webp")
+				file, again := saved[name]
+				if !again {
+					if file = save(name, p.Image, false); file == nil {
+						continue
+					}
+					saved[name] = file
+					d.Recording.Pictures++
+					d.Recording.Bytes += file.Bytes
+				}
+				l.State, l.Image = "page", &docImage{file.Path, file.SHA256, file.Bytes, "image/webp", p.Width, p.Height}
+			}
+			lines = append(lines, l)
+		}
+		d.Files.View = save("view.jsonl", jsonLines(lines), r.Status == "truncated")
 	}
 
 	f.doc.Attempts = append(f.doc.Attempts, d)

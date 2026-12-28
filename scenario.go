@@ -38,6 +38,8 @@ type Scenario struct {
 	Events       []Happening
 	// Checks are sampled after every turn or tick.
 	Checks []Check
+	// Views are filmed for people who look at the results.
+	Views  []View
 	Grader Inspect
 	// CommandTimeout limits each command. The default is one minute.
 	CommandTimeout time.Duration
@@ -309,6 +311,7 @@ func (s Scenario) Validate() error {
 			fail("event %q comes after the end", e.Name)
 		}
 	}
+	errs = append(errs, s.checkViews()...)
 	seen := map[string]bool{}
 	for _, c := range s.Checks {
 		if c.Name == "" || c.Probe == nil || seen[c.Name] {
@@ -388,8 +391,10 @@ func (s Scenario) Run(ctx context.Context, host sandbox.Host, o Options, up sand
 		return nil, err
 	}
 	s = s.ready()
+	f := newFilm(ctx, s)
 	live, err := s.Sandbox.Up(ctx, host, up)
 	if err != nil {
+		f.developed()
 		return nil, err
 	}
 	defer func() {
@@ -402,11 +407,17 @@ func (s Scenario) Run(ctx context.Context, host sandbox.Host, o Options, up sand
 	result := &Result{Simulation: s.Name}
 	var errs []error
 	for i := range max(o.Attempts, 1) {
-		w := &scenarioWorld{ctx: ctx, live: live, fresh: i == 0, harnesses: map[string]sandbox.HarnessResult{}}
+		if i > 0 {
+			f = newFilm(ctx, s)
+		}
+		w := &scenarioWorld{ctx: ctx, live: live, fresh: i == 0, film: f, harnesses: map[string]sandbox.HarnessResult{}}
 		w.scene.asked, w.scene.stage = time.Now(), "sandbox"
+		f.ready()
 		sim := s.simulation(w)
 		sim.Grader = GradeFunc(func(r Record) (Grade, error) {
-			if err := w.finish(); err != nil {
+			err := w.finish()
+			f.end()
+			if err != nil {
 				return Grade{}, err
 			}
 			w.scene.stage = "grade"
@@ -418,11 +429,12 @@ func (s Scenario) Run(ctx context.Context, host sandbox.Host, o Options, up sand
 			return grade, err
 		})
 		one, err := sim.Run(ctx, Options{Seed: o.Seed + uint64(i), Backend: o.Backend})
+		recording := f.developed()
 		if one == nil {
 			return result, err
 		}
 		a := one.Attempts[0]
-		a.Number = i + 1
+		a.Number, a.Recording = i+1, recording
 		if len(w.harnesses) > 0 {
 			a.Harnesses = w.harnesses
 		}
@@ -475,6 +487,7 @@ type scenarioWorld struct {
 	err       error
 	left      map[string]bool
 	scene     scene
+	film      *film
 }
 
 func (w *scenarioWorld) stepped() bool {
@@ -515,6 +528,7 @@ func (w *scenarioWorld) Reset(s Setup) (Status, error) {
 		}
 	}
 	w.scene.began = time.Now()
+	w.film.start(w.ctx, w.live)
 	return w.status(), nil
 }
 

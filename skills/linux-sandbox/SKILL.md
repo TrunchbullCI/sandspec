@@ -106,6 +106,10 @@ Events without a time or turn happen first, in the order listed. Grade from outs
 with `l.Get`, and restart the service first, so that a repair has to be in the
 files.
 
+If the task is about a web page, `Views: []sim.View{{Name: "site", Address: "http://localhost/"}}`
+films it for the user. It needs Chrome on their computer, and opens a page there that the agent
+made, so say that and ask first. `--no-views` turns it off. It does not replace a `Grader`.
+
 ### 3. Prove that it works, without a model
 
 ```sh

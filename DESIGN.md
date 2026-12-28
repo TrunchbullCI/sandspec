@@ -348,6 +348,11 @@ a script. `Scenario.Compare` does that for several of them.
 - The fingerprint in it covers the program's source, `go.mod`, `go.sum` and the lock file. When
   the running program may not be that source there is none, because a wrong one would make
   different scenarios look the same.
+- A `View` is filmed by a Chrome on the computer that runs the library, for every host. On the VM it
+  would take memory and processor time from the sandbox, and tens of seconds to install each time.
+  It reaches the page as `Live.Dial` does. It is controlled through pipes that no page can reach, and
+  its only way out is a proxy in this program that lets one address through. Each browser has to hold
+  against a hostile page before it films.
 - Attempt n has the same seed for everyone, and everyone's first attempt goes before
   anyone's second, so a run that was stopped is still a fair one.
 - An attempt that broke has an error and no grade. It counts for nobody.

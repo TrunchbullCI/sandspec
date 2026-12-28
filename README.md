@@ -139,6 +139,45 @@ describes the files. API keys and the tokens made for a run are removed from all
 any other secret that you put in the sandbox with `sandbox.Secret(value)`. A secret that an
 agent has changed, for example by encoding it, is not found.
 
+### Film a page
+
+A scenario can name web pages in the sandbox to film, so that people who look at the results
+see what happened. It is optional, and has no part in the grade:
+
+```go
+Views: []sim.View{{Name: "shop", Address: "http://localhost/"}},
+```
+
+The port has to be in `Network.Open`. A picture is saved when the page looks different than
+a second before, up to 200 pictures or 10 MB for each attempt. `compare` puts them in the
+results, and `sim` next to its logs.
+
+> **This opens a page that an agent made in a browser on the computer that runs sandspec.**
+> Without a view no browser starts. `--no-views` on `sim` and `compare` turns filming off
+> without a change to the scenario, for example when somebody else wrote it.
+
+It uses the Google Chrome or Chromium that is installed, or the one that `SIMBOX_CHROME` names.
+sandspec does not download one. The page is treated as hostile:
+
+- Every attempt gets a new browser with an empty profile, which is deleted afterwards. If the
+  program is killed, the browser ends but the profile stays in the temporary folder. It does
+  not get your environment, so it has no API keys, and Chrome's own sandbox stays on.
+- It can reach only the address of the view. Everything else is refused, also after redirects
+  and for WebSockets, WebRTC and pop-ups. It cannot open local files or save downloads.
+- **This is tested before each attempt is filmed,** with a page that tries all of it in that
+  very browser. If anything gets out, or Chrome's sandbox is off, that attempt is not filmed.
+  The results say why, and the attempt goes on as usual.
+
+What remains:
+
+- A mistake in Chrome that lets a page out of Chrome's own sandbox. Keep Chrome up to date, and
+  use `--no-views` if that is too much to risk.
+- A page can keep one processor core of this computer busy for as long as the attempt lasts.
+- An agent can see requests in its web server's log, and could show the camera something else
+  than it shows the grader. A picture proves nothing, so grade with a `Grader`.
+- Secrets that a page shows are in the picture. sandspec cannot remove them.
+- With the `Stepped` clock nothing is filmed, because the sandbox is paused while agents think.
+
 ### More
 
 - [examples/shop](examples/shop/main.go) is a full example with two scenarios.
@@ -270,6 +309,8 @@ What it does not protect against:
 - **Whoever takes over a user of a `Proxy`.** An agent that can change a service's
   code can use that service's proxies.
 - **Prompts and code sent to a model provider.** A harness sends what it reads.
+- **This computer from a page that is filmed,** beyond what Chrome's own sandbox and the
+  limits in [Film a page](#film-a-page) stop. Only scenarios with `Views` open one.
 - **The person who declares.** `Run`, events and graders run as root in the
   sandbox, and graders run in your own program.
 
@@ -298,6 +339,9 @@ tests; set `SIMBOX_TEST_STUB` to its address.
 | github.com/vishvananda/netlink, netns | Creates the sandbox's network link |
 | github.com/google/jsonschema-go | Describes actions to a model |
 | golang.org/x/sys, golang.org/x/net | Linux system calls, and DNS messages |
+
+Filming a page needs Google Chrome or Chromium, and nothing else does. It is controlled directly,
+without a module for it.
 
 The programs in the sandbox and the `fly`, `aws`, `gcloud`, `ssh` and `limactl` commands
 are used as they are, so there is no cloud SDK and this tool never handles cloud

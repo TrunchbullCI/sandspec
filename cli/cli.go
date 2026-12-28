@@ -25,6 +25,7 @@ import (
 	sim "github.com/TrunchbullCI/sandspec"
 	"github.com/TrunchbullCI/sandspec/harness"
 	"github.com/TrunchbullCI/sandspec/host"
+	"github.com/TrunchbullCI/sandspec/internal/camera"
 	"github.com/TrunchbullCI/sandspec/sandbox"
 )
 
@@ -54,6 +55,9 @@ const usage = `usage: %s <command> [flags]
                              --try NAME=SCRIPT for a script without a model,
                              --attempts 5 of each, --parallel 3 at a time,
                              --participant NAME if there are several, --out DIR
+                             sim and compare film the Views of a scenario by
+                             opening them in Chrome on this computer;
+                             --no-views turns that off
   list                       sandboxes that this tool created
   down --all                 remove all of them
 
@@ -110,6 +114,7 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 	harness := fs.String("harness", "", "")
 	attempts, keep, outDir := fs.Int("attempts", 1, ""), fs.Bool("keep", false, ""), fs.String("out", "", "")
 	parallel, participant := fs.Int("parallel", 1, ""), fs.String("participant", "", "")
+	noViews := fs.Bool("no-views", false, "")
 	var agents []choice
 	for _, name := range []string{"agent", "try"} {
 		fs.Func(name, "", func(text string) error {
@@ -214,12 +219,12 @@ func Run(ctx context.Context, s *sandbox.Sandbox, args []string, stdout, stderr 
 		}
 		return fail(a.with(ctx, func(l *sandbox.Live) error { return a.open(ctx, l, port) }))
 	case "sim":
-		return fail(a.play(ctx, scenarios, rest, playOptions{*attempts, *ttl, *keep, *outDir, *participant, agents}))
+		return fail(a.play(ctx, scenarios, rest, playOptions{*attempts, *ttl, *keep, *noViews, *outDir, *participant, agents}))
 	case "compare":
 		if *keep {
 			return wrong(errors.New("compare has no --keep; use sim to look at a sandbox afterwards"))
 		}
-		return fail(a.compare(ctx, scenarios, rest, *parallel, playOptions{*attempts, *ttl, false, *outDir, *participant, agents}))
+		return fail(a.compare(ctx, scenarios, rest, *parallel, playOptions{*attempts, *ttl, false, *noViews, *outDir, *participant, agents}))
 	case "reset":
 		return fail(a.with(ctx, func(l *sandbox.Live) error {
 			if err := l.Reset(ctx); err != nil {
@@ -481,7 +486,7 @@ func (a *app) downAll(ctx context.Context) error {
 type playOptions struct {
 	attempts         int
 	ttl              time.Duration
-	keep             bool
+	keep, noViews    bool
 	out, participant string
 	agents           []choice
 }
@@ -546,6 +551,34 @@ func verdict(t sim.Attempt) string {
 	return text
 }
 
+// views says what will be opened on this computer, or leaves it out.
+func (a *app) views(s *sim.Scenario, off bool) {
+	if off {
+		s.Views = nil
+	}
+	if len(s.Views) == 0 {
+		return
+	}
+	if _, err := camera.Find(); err != nil {
+		a.say("the views will not be filmed: " + err.Error())
+		return
+	}
+	for _, v := range s.Views {
+		a.say(fmt.Sprintf("filming %s of the sandbox in Chrome on this computer, in an empty profile; --no-views turns that off", v.Address))
+	}
+}
+
+// filmed says what is missing from a film.
+func (a *app) filmed(attempt string, r *sim.Recording) {
+	switch {
+	case r == nil:
+	case r.Status == "failed":
+		a.say(attempt + ": filming failed: " + r.Error)
+	case r.Status == "truncated":
+		a.say(attempt + ": the film ends early, because it reached its limit")
+	}
+}
+
 func resultsDir(out, scenario string) string {
 	return cmp.Or(out, filepath.Join("results", scenario+"-"+time.Now().Format("20060102-150405")))
 }
@@ -567,11 +600,13 @@ func (a *app) compare(ctx context.Context, scenarios []sim.Scenario, args []stri
 		}
 		contenders = append(contenders, c)
 	}
+	a.views(&s, o.noViews)
 	out := resultsDir(o.out, s.Name)
 	result, err := s.Compare(ctx, a.provider, contenders, sim.CompareOptions{
 		Participant: o.participant, Attempts: o.attempts, Parallel: parallel, TTL: o.ttl, Out: out, Progress: a.say,
 		Finished: func(name string, t sim.Attempt) {
 			fmt.Fprintf(a.out, "%s, attempt %d: %s\n", name, t.Number, verdict(t))
+			a.filmed(fmt.Sprintf("%s, attempt %d", name, t.Number), t.Recording)
 		},
 	})
 	if result == nil {
@@ -656,6 +691,7 @@ func (a *app) play(ctx context.Context, scenarios []sim.Scenario, args []string,
 	if err := errors.Join(s.Validate(), s.CheckKeys()); err != nil {
 		return err
 	}
+	a.views(&s, o.noViews)
 	vm, err := a.provider.Create(ctx, s.Sandbox.Name(), o.ttl, a.say)
 	if err != nil {
 		return err
@@ -679,6 +715,7 @@ func (a *app) play(ctx context.Context, scenarios []sim.Scenario, args []string,
 			passed++
 		}
 		fmt.Fprintf(a.out, "attempt %d: %s, %d steps in %s\n", t.Number, verdict(t), t.Steps, round(t.Duration))
+		a.filmed(fmt.Sprintf("attempt %d", t.Number), t.Recording)
 		if try != "" {
 			for _, e := range t.Transcript {
 				fmt.Fprint(a.out, line(e))
@@ -758,6 +795,13 @@ func save(dir string, t sim.Attempt) error {
 		errs = append(errs, write("-"+name+".jsonl", func(w io.Writer) error { _, err := w.Write(h.Output); return err }))
 		if len(h.Stderr) > 0 {
 			errs = append(errs, write("-"+name+".err", func(w io.Writer) error { _, err := w.Write(h.Stderr); return err }))
+		}
+	}
+	if t.Recording != nil {
+		for i, p := range t.Recording.Pictures {
+			if len(p.Image) > 0 {
+				errs = append(errs, write(fmt.Sprintf("-%s-%03d.webp", p.View, i+1), func(w io.Writer) error { _, err := w.Write(p.Image); return err }))
+			}
 		}
 	}
 	return errors.Join(errs...)

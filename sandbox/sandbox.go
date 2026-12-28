@@ -72,6 +72,9 @@ func (s *Sandbox) Without(harnesses ...string) *Sandbox {
 // Limits returns the limits of the whole sandbox, defaults included.
 func (s *Sandbox) Limits() Limits { return s.spec.totals() }
 
+// OpenPorts returns the ports in Network.Open.
+func (s *Sandbox) OpenPorts() []int { return slices.Clone(s.spec.network().Open) }
+
 // Secrets returns the values marked with [Secret].
 func (s *Sandbox) Secrets() []string { return slices.Clone(s.spec.secrets) }
 
