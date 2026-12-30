@@ -17,10 +17,16 @@ import (
 // terminates it and deletes its disk. It has no role, and only SSH from this
 // computer's address gets in.
 //
-// The account needs a default VPC in the region.
+// The account needs a default VPC in the region, unless there is a Template.
 type AWS struct {
 	Region string // that of the aws command by default
 	Size   string // "t3.medium" by default
+	// Template is a launch template for the VMs, as "lt-0123:4" with its
+	// version, or as "lt-0123" for its default version. It decides the
+	// image, disk, network and metadata options, and must let SSH in from here
+	// and terminate a VM that turns itself off. SSH then goes to the private
+	// address, and nothing but VMs is created or changed.
+	Template string
 }
 
 var (
@@ -30,6 +36,8 @@ var (
 )
 
 func (AWS) Name() string { return "aws" }
+
+func (a AWS) template() string { return a.Template }
 
 func (a AWS) size() string { return cmp.Or(a.Size, "t3.medium") }
 
@@ -137,14 +145,21 @@ func (a AWS) allow(ctx context.Context, owner string, from netip.Addr) (string, 
 
 func (a AWS) launch(ctx context.Context, vm cloudVM, group, userData string) (string, error) {
 	var got struct{ Instances []struct{ InstanceId string } }
-	err := a.ec2(ctx, &got, "run-instances", "--count", "1", "--instance-type", a.size(),
-		"--image-id", "resolve:ssm:/aws/service/canonical/ubuntu/server/26.04/stable/current/"+a.arch()+"/hvm/ebs-gp3/ami-id",
-		"--security-group-ids", group, "--user-data", "file://"+userData,
-		// The timer in userData turns it off, and this makes that final.
-		"--instance-initiated-shutdown-behavior", "terminate",
-		"--block-device-mappings", `[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":16,"VolumeType":"gp3","DeleteOnTermination":true}}]`,
-		"--metadata-options", "HttpEndpoint=enabled,HttpTokens=required,HttpPutResponseHopLimit=1",
-		"--tag-specifications", asJSON([]any{awsTags("instance", vm.tags()), awsTags("volume", vm.tags())}))
+	args := []string{"run-instances", "--count", "1", "--instance-type", a.size(), "--user-data", "file://" + userData,
+		"--tag-specifications", asJSON([]any{awsTags("instance", vm.tags()), awsTags("volume", vm.tags())})}
+	if id, version, ok := strings.Cut(a.Template, ":"); ok {
+		args = append(args, "--launch-template", "LaunchTemplateId="+id+",Version="+version)
+	} else if id != "" {
+		args = append(args, "--launch-template", "LaunchTemplateId="+id)
+	} else {
+		args = append(args, "--security-group-ids", group,
+			"--image-id", "resolve:ssm:/aws/service/canonical/ubuntu/server/26.04/stable/current/"+a.arch()+"/hvm/ebs-gp3/ami-id",
+			// The timer in userData turns it off, and this makes that final.
+			"--instance-initiated-shutdown-behavior", "terminate",
+			"--block-device-mappings", `[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":16,"VolumeType":"gp3","DeleteOnTermination":true}}]`,
+			"--metadata-options", "HttpEndpoint=enabled,HttpTokens=required,HttpPutResponseHopLimit=1")
+	}
+	err := a.ec2(ctx, &got, args...)
 	if err != nil {
 		return "", err
 	}
@@ -160,9 +175,9 @@ func (a AWS) list(ctx context.Context, owner string) ([]cloudVM, error) {
 	var got struct {
 		Reservations []struct {
 			Instances []struct {
-				InstanceId, PublicIpAddress string
-				State                       struct{ Name string }
-				Tags                        []awsTag
+				InstanceId, PublicIpAddress, PrivateIpAddress string
+				State                                         struct{ Name string }
+				Tags                                          []awsTag
 			}
 		}
 	}
@@ -178,6 +193,9 @@ func (a AWS) list(ctx context.Context, owner string) ([]cloudVM, error) {
 				tags[t.Key] = t.Value
 			}
 			vm := cloudVM{ID: i.InstanceId, Address: i.PublicIpAddress, State: i.State.Name, Running: i.State.Name == "running"}
+			if a.Template != "" {
+				vm.Address = i.PrivateIpAddress
+			}
 			if tagged(&vm, tags, owner) {
 				all = append(all, vm)
 			}
@@ -221,5 +239,6 @@ func (a AWS) List(ctx context.Context) ([]Entry, error) { return cloudList(ctx, 
 
 func (a AWS) Destroy(ctx context.Context, name string) error { return cloudDestroy(ctx, a, name) }
 
-// Clean removes the security group. It costs nothing to keep.
+// Clean removes the security group, unless there is a Template. It costs
+// nothing to keep.
 func (a AWS) Clean(ctx context.Context) error { return cloudClean(ctx, a) }

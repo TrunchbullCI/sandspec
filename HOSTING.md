@@ -104,6 +104,33 @@ The VM has 4 GB because a full Ubuntu runs next to a sandbox of up to 1.5 GB.
   look at one region. `down --all` also removes the security group or the firewall
   rules, which cost nothing.
 
+### A network of your own
+
+By default the VMs use the account's default network and an opening that this library
+makes. If the network is already set up, and the program that starts the VMs may not change
+it, name a template in `SIMBOX_TEMPLATE`, or in `Template` of `host.AWS` and `host.GCP`:
+
+| | AWS | Google Cloud |
+| --- | --- | --- |
+| `SIMBOX_TEMPLATE` | a launch template and its version, `lt-0123456789abcdef0:4` | the name or URL of an instance template |
+| The template decides | image, disk, security group, network, metadata options, and what turning off does | image, disk, network, tags, service account |
+| Still set for each VM | size, first boot, tags | size, first boot, labels, end of life |
+
+- SSH goes to the VM's **private** address, so run the program inside that network. The
+  template has to let SSH in from there.
+- Nothing asks for your public address, and no security group or firewall rule is
+  created, changed or removed.
+- The image has to be Ubuntu 26.04 for the processor of `--size`, with cloud-init.
+- **On AWS set `InstanceInitiatedShutdownBehavior` to `terminate`** and
+  `DeleteOnTermination` on the disk. Without them a VM that reaches its end only stops, and
+  its disk keeps costing money.
+- Give the VM no role and no service account. The protections above are the template's
+  to keep.
+- On Google Cloud, labels given for a VM replace those of the template instead of adding to
+  them, so the template's labels are read first and passed on. That needs
+  `compute.instanceTemplates.get` and `compute.instanceTemplates.useReadOnly`. Metadata of the
+  template is replaced: put nothing there that the VM needs.
+
 ### Permissions on AWS
 
 The account needs a default VPC. `run-instances` finds Ubuntu through a public

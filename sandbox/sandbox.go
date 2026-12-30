@@ -8,6 +8,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -47,6 +48,67 @@ func (s *Sandbox) Harnesses() []string {
 		names = append(names, h.Agent.Name())
 	}
 	return names
+}
+
+// Harness returns the declared harness with that name.
+func (s *Sandbox) Harness(name string) (Harness, bool) {
+	for _, h := range s.spec.harnesses {
+		if h.Agent != nil && h.Agent.Name() == name {
+			return h, true
+		}
+	}
+	return Harness{}, false
+}
+
+// Without returns a copy without the harnesses of those names.
+func (s *Sandbox) Without(harnesses ...string) *Sandbox {
+	c := &Sandbox{s.spec.clone()}
+	c.spec.harnesses = slices.DeleteFunc(c.spec.harnesses, func(h Harness) bool {
+		return h.Agent != nil && slices.Contains(harnesses, h.Agent.Name())
+	})
+	return c
+}
+
+// Limits returns the limits of the whole sandbox, defaults included.
+func (s *Sandbox) Limits() Limits { return s.spec.totals() }
+
+// OpenPorts returns the ports in Network.Open.
+func (s *Sandbox) OpenPorts() []int { return slices.Clone(s.spec.network().Open) }
+
+// Secrets returns the values marked with [Secret].
+func (s *Sandbox) Secrets() []string { return slices.Clone(s.spec.secrets) }
+
+// LockedFor reports whether the lock file fixes the base image and all packages
+// for an architecture. Harnesses do not count, because they have an exact
+// version anyway.
+func (s *Sandbox) LockedFor(arch string) bool {
+	if s.spec.lockFile == "" {
+		return false
+	}
+	locks, err := readLock(s.spec.lockFile)
+	if err != nil {
+		return false
+	}
+	requests, err := s.Without(s.Harnesses()...).spec.requests(arch)
+	for name, request := range requests {
+		if _, ok := locks[arch].get(name, request); !ok {
+			return false
+		}
+	}
+	return err == nil
+}
+
+// Lock returns the lock file without the entries of harnesses, or nothing if
+// there is none.
+func (s *Sandbox) Lock() ([]byte, error) {
+	locks, err := readLock(s.spec.lockFile)
+	if err != nil || len(locks) == 0 {
+		return nil, err
+	}
+	for _, set := range locks {
+		maps.DeleteFunc(set, func(name string, _ lockEntry) bool { return strings.HasPrefix(name, "harness:") })
+	}
+	return json.Marshal(locks)
 }
 
 // Agents names the users that an agent may be.
@@ -91,6 +153,7 @@ type spec struct {
 	networks    []Network
 	harnesses   []Harness
 	proxies     []Proxy
+	secrets     []string
 	lockFile    string
 	errs        []error
 }
@@ -113,6 +176,7 @@ func (s spec) clone() spec {
 	s.networks = slices.Clone(s.networks)
 	s.harnesses = slices.Clone(s.harnesses)
 	s.proxies = slices.Clone(s.proxies)
+	s.secrets = slices.Clone(s.secrets)
 	s.errs = slices.Clone(s.errs)
 	return s
 }

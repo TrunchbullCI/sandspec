@@ -13,6 +13,7 @@ import (
 
 	"github.com/TrunchbullCI/sandspec/harness"
 	"github.com/TrunchbullCI/sandspec/internal/proxy"
+	"github.com/TrunchbullCI/sandspec/internal/redact"
 )
 
 // rootGroups are groups whose members can become root.
@@ -101,6 +102,11 @@ func (s *spec) check() error {
 	}
 	if s.base == "" {
 		c.fail("New needs a base image, such as \"ubuntu:24.04\"")
+	}
+	for _, v := range s.secrets {
+		if len(v) < redact.MinLength {
+			c.fail("Secret: a value needs at least %d characters to be found in other text", redact.MinLength)
+		}
 	}
 	for _, p := range s.apt {
 		if !packageRE.MatchString(p) {
@@ -451,9 +457,8 @@ func (c *checker) checkHarnesses() {
 		if u := c.users[h.User]; !u.Agent {
 			c.fail("%s: User must name a User with Agent set, not %q", what, h.User)
 		}
-		c.add(what, checkPath(h.Dir))
-		if strings.TrimSpace(h.Goal) == "" {
-			c.fail("%s needs a Goal", what)
+		if h.Dir != "" {
+			c.add(what, checkPath(h.Dir))
 		}
 		if h.Key.IsZero() {
 			c.fail("%s needs a Key, such as harness.KeyFromEnv(\"ANTHROPIC_API_KEY\")", what)

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,24 @@ type Live struct {
 	client  *client
 	sandbox *Sandbox
 	ready   wire.Ready
+	keys    []string
+
+	mu     sync.Mutex
+	tokens []string // of harnesses
+}
+
+// Secrets returns every value that must not be in a result: those marked with
+// [Secret], API keys, and the tokens that stand for them in the sandbox.
+func (l *Live) Secrets() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Concat(l.sandbox.spec.secrets, l.keys, l.ready.Tokens, l.tokens)
+}
+
+// Truncated reports whether the logs were full, so that their end is missing.
+func (l *Live) Truncated(ctx context.Context) (transcript, connections bool, err error) {
+	info, err := l.client.info(ctx)
+	return info.RunsCut, info.ConnectionsCut, err
 }
 
 // Report says what was started.
@@ -124,7 +143,7 @@ func (s *Sandbox) up(ctx context.Context, c *client, arch string, o Options) (*L
 	if err != nil {
 		return nil, err
 	}
-	return &Live{client: c, sandbox: s, ready: *ready}, s.spec.writeLock(arch, ready.Base, ready.Records)
+	return &Live{client: c, sandbox: s, ready: *ready, keys: keys}, s.spec.writeLock(arch, ready.Base, ready.Records)
 }
 
 // Attach connects to a sandbox that is already running.
@@ -141,7 +160,8 @@ func (s *Sandbox) Attach(ctx context.Context, host Host) (*Live, error) {
 		c.close()
 		return nil, err
 	}
-	return &Live{client: c, sandbox: s}, nil
+	keys, _ := s.spec.keys() // not needed any more, but known if they are set
+	return &Live{client: c, sandbox: s, keys: keys}, nil
 }
 
 // Report describes the sandbox after Up or Reset.
@@ -275,6 +295,12 @@ type limited struct{ b *bytes.Buffer }
 func (l *limited) Write(p []byte) (int, error) {
 	l.b.Write(p[:min(len(p), max(0, maxResult-l.b.Len()))])
 	return len(p), nil
+}
+
+// Ping reports whether the host still answers.
+func (l *Live) Ping(ctx context.Context) error {
+	_, err := l.client.info(ctx)
+	return err
 }
 
 // Shell runs a script as root and returns its output. A script that fails is
@@ -515,10 +541,10 @@ type RunEvent struct {
 	Time  time.Time     `json:"time"`
 	Run   int           `json:"run"`
 	User  string        `json:"user"`
-	Start []string      `json:"start"`
-	Out   string        `json:"out"`
-	Err   string        `json:"err"`
-	Exit  *backend.Exit `json:"exit"`
+	Start []string      `json:"start,omitempty"`
+	Out   string        `json:"out,omitempty"`
+	Err   string        `json:"err,omitempty"`
+	Exit  *backend.Exit `json:"exit,omitempty"`
 }
 
 // Transcript calls f for everything agents and harnesses printed since the
@@ -582,6 +608,9 @@ func (l *Live) RunHarness(ctx context.Context, name string, out io.Writer) (Harn
 		return HarnessResult{}, fmt.Errorf("there is no harness %q; %d are declared", name, len(s.harnesses))
 	}
 	h := s.harnesses[at]
+	if strings.TrimSpace(h.Goal) == "" {
+		return HarnessResult{}, fmt.Errorf("Harness %s needs a Goal; a Scenario can have it instead", h.Agent.Name())
+	}
 	job, err := s.job(at, h)
 	if err != nil {
 		return HarnessResult{}, err
@@ -592,7 +621,7 @@ func (l *Live) RunHarness(ctx context.Context, name string, out io.Writer) (Harn
 	}
 	timeout := h.Timeout
 	if timeout == 0 {
-		timeout = 30 * time.Minute
+		timeout = DefaultTimeout
 	}
 	var output bytes.Buffer
 	var stdout io.Writer = &output
@@ -600,22 +629,28 @@ func (l *Live) RunHarness(ctx context.Context, name string, out io.Writer) (Harn
 		stdout = io.MultiWriter(&output, out)
 	}
 	token := rand.Text()
+	l.mu.Lock()
+	l.tokens = append(l.tokens, token)
+	l.mu.Unlock()
 	for k, v := range c.Env {
 		c.Env[k] = strings.ReplaceAll(v, harness.Placeholder, token)
 	}
 	began := time.Now()
 	r, err := l.run(ctx, Cmd{
-		User: h.User, Args: c.Args, Dir: h.Dir, Env: c.Env, Stdin: bytes.NewReader(c.Input), Stdout: stdout, Timeout: timeout,
+		User: h.User, Args: c.Args, Dir: job.Dir, Env: c.Env, Stdin: bytes.NewReader(c.Input), Stdout: stdout, Timeout: timeout,
 	}, wire.Exec{Kind: "harness", Proxy: h.Agent.Name(), Token: token})
 	got := HarnessResult{
 		Summary: h.Agent.Summary(output.Bytes()), Exit: r.Exit, Output: output.Bytes(), Stderr: r.Stderr,
 		Duration: time.Since(began), Enforced: r.Enforced,
 	}
-	if err != nil {
-		return got, err
-	}
-	info, err := l.client.info(ctx)
+	// Also counted when the run was cut off.
+	late, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	info, unknown := l.client.info(late)
 	got.Requests = info.Requests[h.Agent.Name()]
+	if err == nil {
+		err = unknown
+	}
 	return got, err
 }
 

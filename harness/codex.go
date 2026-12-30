@@ -31,7 +31,7 @@ func (Codex) Provider(model string) (Provider, error) {
 	return Provider{
 		Upstream: "https://api.openai.com",
 		Requests: []string{"POST /v1/responses", "POST /v1/responses/compact", "GET /v1/models"},
-		Header:   "Authorization", Prefix: "Bearer ",
+		Header:   "Authorization", Prefix: "Bearer ", KeyEnv: "OPENAI_API_KEY",
 		Model: model,
 	}, nil
 }

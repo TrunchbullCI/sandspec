@@ -33,6 +33,9 @@ type cloud interface {
 	Name() string
 	// arch is the processor of the VMs.
 	arch() string
+	// template is what VMs are made from, if the network belongs to somebody
+	// else. Then nothing calls allow and clean.
+	template() string
 	// allow lets SSH in from one address, and nothing else from anywhere.
 	// It returns what launch needs to apply that to a VM.
 	allow(ctx context.Context, owner string, from netip.Addr) (rule string, err error)
@@ -130,6 +133,8 @@ func loadIdentity(ctx context.Context) (identity, error) {
 	if err := os.MkdirAll(filepath.Join(i.dir, "hosts"), 0o700); err != nil {
 		return i, err
 	}
+	shared.Lock()
+	defer shared.Unlock()
 	if _, err := os.Stat(i.key()); errors.Is(err, fs.ErrNotExist) {
 		if _, _, err := newKey(ctx, i.key()); err != nil {
 			return i, err
@@ -203,12 +208,15 @@ func reach(ctx context.Context, c cloud, me identity, vm cloudVM) (*machine, err
 	if !vm.Running {
 		return nil, fmt.Errorf("%s: the VM of %s is %s; \"down\" removes it", c.Name(), vm.Name, vm.State)
 	}
-	if !reachable(vm.Address) {
+	if c.template() == "" && !reachable(vm.Address) {
 		from, err := callerAddress(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := c.allow(ctx, me.owner, from); err != nil {
+		shared.Lock()
+		_, err = c.allow(ctx, me.owner, from)
+		shared.Unlock()
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -241,13 +249,19 @@ func cloudCreate(ctx context.Context, c cloud, name string, ttl time.Duration, p
 	if _, err := helper(ctx, c.arch()); err != nil {
 		return nil, err
 	}
-	from, err := callerAddress(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rule, err := c.allow(ctx, me.owner, from)
-	if err != nil {
-		return nil, err
+	rule, open := "", "from the template "+c.template()
+	if c.template() == "" {
+		from, err := callerAddress(ctx)
+		if err != nil {
+			return nil, err
+		}
+		shared.Lock()
+		rule, err = c.allow(ctx, me.owner, from)
+		shared.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		open = "open to " + from.String() + " only"
 	}
 	tmp, err := os.MkdirTemp("", "simbox-")
 	if err != nil {
@@ -267,7 +281,7 @@ func cloudCreate(ctx context.Context, c cloud, name string, ttl time.Duration, p
 	if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
 		return nil, err
 	}
-	progress("creating a VM on " + c.Name() + ", open to " + from.String() + " only")
+	progress("creating a VM on " + c.Name() + ", " + open)
 	id := ""
 	defer func() {
 		if err == nil {
@@ -287,7 +301,7 @@ func cloudCreate(ctx context.Context, c cloud, name string, ttl time.Duration, p
 	if err := os.WriteFile(me.knownHosts(c.Name(), id), []byte("simbox "+hostPublic+"\n"), 0o600); err != nil {
 		return nil, err
 	}
-	last := errors.New("it has no public address")
+	last := errors.New("it has no address")
 	for deadline := time.Now().Add(cloudDeadline); ; {
 		all, err := c.list(ctx, me.owner)
 		if err != nil {
@@ -382,6 +396,9 @@ func cloudClean(ctx context.Context, c cloud) error {
 	old, _ := filepath.Glob(me.knownHosts(c.Name(), "*"))
 	for _, f := range old {
 		_ = os.Remove(f)
+	}
+	if c.template() != "" {
+		return nil
 	}
 	return c.clean(ctx, me.owner)
 }

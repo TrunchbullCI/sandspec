@@ -254,14 +254,29 @@ func Address(cidr string, ports ...int) Destination {
 // UDP makes it a destination for UDP instead of TCP.
 func (d Destination) UDP() Destination { d.udp = true; return d }
 
+// Secret marks values that are in the sandbox, for example in a [File], and
+// must not be in any result. They are replaced in what agents print, in the
+// connection log and in the grader's notes. That does not work for a value that
+// an agent has changed, so use ones that you can throw away.
+func Secret(values ...string) Item {
+	return itemFunc(func(s *spec) { s.secrets = append(s.secrets, values...) })
+}
+
+// Limits of a [Harness] that sets none.
+const (
+	DefaultMaxRequests = 200
+	DefaultTimeout     = 30 * time.Minute
+)
+
 // Harness installs a coding agent and says how to run it.
 type Harness struct {
-	Agent harness.Agent // harness.ClaudeCode or harness.Codex
+	Agent harness.Agent // harness.ClaudeCode, harness.Codex or harness.Pi
 	User  string        // a User with Agent set
-	Dir   string        // where it works
+	Dir   string        // where it works; the user's home by default
 	// Context is standing guidance, given through the harness's own file.
 	Context string
-	// Goal is the task.
+	// Goal is the task, for a harness that runs without a scenario. The Goal
+	// of a scenario takes its place.
 	Goal string
 	// Model is required. The key works for no other, except OtherModels.
 	Model string

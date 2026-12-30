@@ -46,7 +46,6 @@ var Project = sandbox.New("ubuntu:24.04",
 		User:        "dev",
 		Dir:         "/work",
 		Context:     "Run the tests with: python3 -m unittest",
-		Goal:        "A test of this project fails. Repair the code, for other titles as well.",
 		MaxRequests: 30,
 		Key:         harness.KeyFromEnv("ANTHROPIC_API_KEY"),
 	},
@@ -57,6 +56,7 @@ var FixSlug = sim.Scenario{
 	Name:         "fix-slug",
 	Sandbox:      Project,
 	Mode:         sim.TurnBased{MaxSteps: 1},
+	Goal:         "A test of this project fails. Repair the code, for other titles as well.",
 	Participants: []sim.Participant{{Name: "developer", User: "dev", Agent: sim.Harness("pi")}},
 	Grader: func(ctx context.Context, l *sandbox.Live, _ sim.Record) (sim.Grade, error) {
 		// As the agent's user, because this runs the agent's code.
