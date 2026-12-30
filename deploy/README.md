@@ -4,8 +4,12 @@ Start a comparison from your laptop, close it, and collect the results later. Th
 runs everything in your own account, and nothing in it runs between comparisons.
 
 **Status: untested.** This has never run on AWS. It is checked with `cfn-lint` and against
-stand-ins for AWS. It also needs a sandspec release that has `compare` and support for the
-stack's VM template, and there is none yet.
+stand-ins for AWS.
+
+**It needs sandspec v0.4.0, which is not out yet.** That will be the first release with the
+runner and the laptop command. To try it earlier, use the full hash of a pushed commit that
+has this folder, both as `SandspecVersion` in the stack and in place of `latest` in
+`go install` below.
 
 ## Read this before you install
 
@@ -70,7 +74,8 @@ sandspec-cloud start fix-the-shop --agent claude-code=<model> --agent codex=<mod
   --attempts 5 --parallel 3
 ```
 
-It prints the name of the run. You can close the laptop now.
+It prints the name of the run. You can close the laptop now. The simulation's `go.mod` has to
+name sandspec v0.2.0 or later.
 
 ```sh
 sandspec-cloud status             # recent runs
@@ -81,6 +86,9 @@ sandspec-cloud stop <run>         # finished attempts are kept
 
 `--try nothing=true` in place of `--agent` runs a script without a model. Use it for the
 first run: it costs a few cents and shows whether everything works.
+
+Comparisons in the cloud are not filmed yet: attempts with `Views` are played and graded as
+usual, and their `recording` in the results says `failed`.
 
 To let someone else start comparisons, attach the policy in the stack's **UserPolicy**
 output to them. It does not let them read or change keys. Someone who can also push to an
