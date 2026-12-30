@@ -76,10 +76,10 @@ variable "starters" {
 
 variable "sandspec_version" {
   type        = string
-  default     = "v0.2.0"
+  default     = "v0.4.0" # the first release that has the runner
   description = "Of the runner only. A simulation uses the sandspec version in its own go.mod."
   validation {
     condition     = can(regex("^(v[0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.-]*|[0-9a-f]{40})$", var.sandspec_version))
-    error_message = "Use a version such as v0.2.0, or a full commit hash."
+    error_message = "Use a version such as v0.4.0, or a full commit hash."
   }
 }

@@ -5,8 +5,12 @@ runs in your own project, and nothing in it runs between comparisons.
 
 **Status: untested.** This has never run on Google Cloud. It is checked with Terraform's
 `validate` and `plan`, and with the real `gcloud` command against a stand-in for Google's
-servers. It also needs a sandspec release that has `compare` and support for VM templates,
-and there is none yet.
+servers.
+
+**It needs sandspec v0.4.0, which is not out yet.** That will be the first release with the
+runner and the laptop command. To try it earlier, use the full hash of a pushed commit that
+has this folder: check it out before you run `install.sh`, add `sandspec_version=<hash>`, and
+put it in place of `latest` in `go install` below.
 
 ## Read this before you install
 
@@ -75,7 +79,8 @@ sandspec-cloud start fix-the-shop --agent claude-code=<model> --agent codex=<mod
   --attempts 5 --parallel 3
 ```
 
-It prints the name of the run. You can close the laptop now.
+It prints the name of the run. You can close the laptop now. The simulation's `go.mod` has to
+name sandspec v0.2.0 or later.
 
 ```sh
 sandspec-cloud status             # recent runs
@@ -86,6 +91,9 @@ sandspec-cloud stop <run>         # finished attempts are kept
 
 `--try nothing=true` in place of `--agent` runs a script without a model. Use it for the
 first run: it costs a few cents and shows whether everything works.
+
+Comparisons in the cloud are not filmed yet: attempts with `Views` are played and graded as
+usual, and their `recording` in the results says `failed`.
 
 To let someone else start comparisons, install again with
 `'starters=["user:ana@example.com"]'`, and read point 3 above first.
