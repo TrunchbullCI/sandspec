@@ -141,6 +141,7 @@ var KeepItUp = sim.Scenario{
 		{Name: "web server stops", At: 22 * time.Second, When: sim.Passing("site", 3*time.Second), Do: sim.StopService("nginx")},
 	},
 	Checks: []sim.Check{{Name: "site", Probe: order}},
+	Views:  []sim.View{{Name: "shop", Address: "http://localhost/"}},
 	Grader: func(_ context.Context, _ *sandbox.Live, r sim.Record) (sim.Grade, error) {
 		up := r.Uptime("site")
 		return sim.Grade{Pass: up >= 0.7, Score: up, Notes: strings.TrimSpace(fmt.Sprintf("up %.0f%% of the time", up*100))}, nil

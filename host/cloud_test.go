@@ -2,6 +2,7 @@ package host
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -160,7 +161,7 @@ func fakeAWS(args []string, f *fake) (string, error) {
 			}
 			i := map[string]any{"InstanceId": v.ID, "State": map[string]any{"Name": v.State}, "Tags": tags}
 			if v.State == "running" {
-				i["PublicIpAddress"] = "203.0.113.9"
+				i["PublicIpAddress"], i["PrivateIpAddress"] = "203.0.113.9", private
 			}
 			all = append(all, map[string]any{"Instances": []any{i}})
 		}
@@ -195,6 +196,8 @@ func fakeGoogle(args []string, f *fake) (string, error) {
 	case "firewall-rules delete":
 		delete(f.Groups, args[3])
 		return "[]", nil
+	case "instance-templates describe":
+		return `{"name":"mine","properties":{"labels":{"team":"shop","simbox":"not-this"}}}`, nil
 	case "instances create":
 		tags := map[string]string{}
 		for l := range strings.SplitSeq(flagOf(args, "--labels"), ",") {
@@ -212,7 +215,7 @@ func fakeGoogle(args []string, f *fake) (string, error) {
 			i := map[string]any{"name": name, "zone": "https://www.googleapis.com/compute/v1/projects/p/zones/" + zone, "status": "STAGING", "labels": v.Tags}
 			if v.State == "running" {
 				i["status"] = "RUNNING"
-				i["networkInterfaces"] = []any{map[string]any{"accessConfigs": []any{map[string]any{"natIP": "203.0.113.9"}}}}
+				i["networkInterfaces"] = []any{map[string]any{"networkIP": private, "accessConfigs": []any{map[string]any{"natIP": "203.0.113.9"}}}}
 			}
 			all = append(all, i)
 		}
@@ -227,7 +230,7 @@ func fakeSSH(args []string, f *fake) (string, error) {
 	if f.Broken == "boot" {
 		return "", errors.New("Connection refused")
 	}
-	if target := args[len(args)-2]; target != "simbox@203.0.113.9" || !slices.Contains(args, "StrictHostKeyChecking=yes") {
+	if target := args[len(args)-2]; target != "simbox@"+cmp.Or(os.Getenv("SIMBOX_FAKE_ADDRESS"), "203.0.113.9") || !slices.Contains(args, "StrictHostKeyChecking=yes") {
 		return "", fmt.Errorf("unexpected ssh %q", args)
 	}
 	switch script := args[len(args)-1]; {
@@ -242,7 +245,10 @@ func fakeSSH(args []string, f *fake) (string, error) {
 	return "", nil
 }
 
-const here = "198.51.100.7"
+const (
+	here    = "198.51.100.7"
+	private = "10.1.2.3"
+)
 
 func setUp(t *testing.T) {
 	t.Helper()
@@ -522,6 +528,64 @@ func TestGoogleVM(t *testing.T) {
 	if len(deny) != 1 || len(allow) != 1 || flagOf(deny[0], "--priority") != "11" || flagOf(allow[0], "--priority") != "10" ||
 		flagOf(deny[0], "--source-ranges") != "0.0.0.0/0" || flagOf(deny[0], "--target-tags") != flagOf(strings.Fields(line), "--tags") {
 		t.Errorf("firewall rules: %q %q", deny, allow)
+	}
+}
+
+// The network belongs to somebody else, who may not let us look at it.
+func TestTemplate(t *testing.T) {
+	for _, c := range []struct {
+		on           Cleaner
+		create       string
+		want, absent []string
+	}{
+		{AWS{Template: "lt-1:4"}, "run-instances", []string{
+			"--launch-template LaunchTemplateId=lt-1,Version=4 ", "--count 1", "--instance-type t3.medium", "--user-data file://", `"ResourceType":"volume"`,
+		}, []string{"--image-id", "--security-group-ids", "--instance-initiated-shutdown-behavior", "--block-device-mappings", "--metadata-options"}},
+		{AWS{Template: "lt-1"}, "run-instances", []string{"--launch-template LaunchTemplateId=lt-1 "}, nil},
+		{GCP{Template: "mine"}, "instances create", []string{
+			"--source-instance-template mine", "--zone europe-west4-b", "--machine-type e2-medium", "--max-run-duration", "--instance-termination-action DELETE",
+			"user-data=", "block-project-ssh-keys=TRUE", ",team=shop ", "simbox=shop,",
+		}, []string{"--image", "--boot-disk", "--network", "--tags", "service-account", "--no-scopes", "not-this"}},
+	} {
+		t.Run(c.on.Name(), func(t *testing.T) {
+			setUp(t)
+			t.Setenv("SIMBOX_FAKE_ADDRESS", private)
+			callerAddress = func(context.Context) (netip.Addr, error) {
+				t.Error("it asked for this computer's address")
+				return netip.Addr{}, errors.New("no")
+			}
+			reachable = func(string) bool { return false }
+			ctx := t.Context()
+			if _, err := c.on.Create(ctx, "shop", time.Hour, nil); err != nil {
+				t.Fatal(err)
+			}
+			line := strings.Join(load().ran(map[string]string{"aws": "aws", "gcp": "gcloud"}[c.on.Name()], c.create)[0], " ") + " "
+			for _, want := range c.want {
+				if !strings.Contains(line, want) {
+					t.Errorf("it lacks %s: %s", want, line)
+				}
+			}
+			for _, absent := range c.absent {
+				if strings.Contains(line, absent) {
+					t.Errorf("it has %s: %s", absent, line)
+				}
+			}
+			if _, err := c.on.Find(ctx, "shop"); err != nil {
+				t.Error(err)
+			}
+			if err := errors.Join(c.on.Destroy(ctx, "shop"), c.on.Clean(ctx)); err != nil {
+				t.Error(err)
+			}
+			f := load()
+			if len(f.VMs) != 0 {
+				t.Errorf("left %+v", f.VMs)
+			}
+			for _, l := range f.Log {
+				if s := strings.Join(l, " "); strings.Contains(s, "security-group") || strings.Contains(s, "firewall-rules") {
+					t.Errorf("it touched the network: %s", s)
+				}
+			}
+		})
 	}
 }
 

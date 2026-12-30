@@ -45,7 +45,7 @@ type seat struct {
 }
 
 func (m *match[A, O]) add(e Event) {
-	e.Step = m.steps
+	e.Step, e.at = m.steps, time.Now()
 	if m.timed {
 		e.WallMS = float64(time.Since(m.began).Microseconds()) / 1000
 	}

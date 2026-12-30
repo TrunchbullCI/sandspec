@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"sync"
 )
 
 // lockEntry is what one request resolved to. When the declaration changes the
@@ -61,11 +62,16 @@ func (s *spec) requests(arch string) (map[string]string, error) {
 	return requests, nil
 }
 
+// lockFiles is held while one is changed, because sandboxes start in parallel.
+var lockFiles sync.Mutex
+
 // writeLock records what a build resolved, if anything is new.
 func (s *spec) writeLock(arch, base string, records map[string]string) error {
 	if s.lockFile == "" {
 		return nil
 	}
+	lockFiles.Lock()
+	defer lockFiles.Unlock()
 	all, err := readLock(s.lockFile)
 	if err != nil {
 		return err
@@ -75,6 +81,12 @@ func (s *spec) writeLock(arch, base string, records map[string]string) error {
 		return err
 	}
 	set := lockSet{}
+	// Other agents that this sandbox was run with keep their entries.
+	for name, e := range all[arch] {
+		if strings.HasPrefix(name, "harness:") {
+			set[name] = e
+		}
+	}
 	for name, request := range requests {
 		text := records[name]
 		if name == "base" {
@@ -92,7 +104,9 @@ func (s *spec) writeLock(arch, base string, records map[string]string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.lockFile, append(data, '\n'), 0o644); err != nil {
+	// Renamed into place, so nobody reads half of it.
+	next := s.lockFile + ".new"
+	if err := errors.Join(os.WriteFile(next, append(data, '\n'), 0o644), os.Rename(next, s.lockFile)); err != nil {
 		return fmt.Errorf("lock file: %w", err)
 	}
 	return nil

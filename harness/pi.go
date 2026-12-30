@@ -66,6 +66,7 @@ func piModel(model string) (name string, p piProvider, err error) {
 	if at := strings.LastIndex(id, ":"); at > 0 && slices.Contains(piThinking, id[at+1:]) {
 		p.Model = id[:at]
 	}
+	p.KeyEnv = p.env
 	return name, p, nil
 }
 

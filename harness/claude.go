@@ -39,8 +39,8 @@ func (ClaudeCode) Provider(model string) (Provider, error) {
 	return Provider{
 		Upstream: "https://api.anthropic.com",
 		Requests: []string{"POST /v1/messages", "POST /v1/messages/count_tokens"},
-		Header:   "X-Api-Key",
-		Model:    name,
+		Header:   "X-Api-Key", KeyEnv: "ANTHROPIC_API_KEY",
+		Model: name,
 	}, nil
 }
 

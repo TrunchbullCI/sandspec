@@ -62,13 +62,20 @@ func (f *feed) add(v any) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.size+len(data) > maxFeed {
+	// Once something is missing, what follows would mislead.
+	if f.dropped > 0 || f.size+len(data) > maxFeed {
 		f.dropped++
 		return
 	}
 	f.lines = append(f.lines, append(data, '\n'))
 	f.size += len(data) + 1
 	f.cond.Broadcast()
+}
+
+func (f *feed) cut() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dropped > 0
 }
 
 func (f *feed) reset() {
@@ -263,6 +270,7 @@ func (d *daemon) info(w http.ResponseWriter, _ *http.Request) {
 		for _, p := range d.system.proxies {
 			i.Requests[p.Name] = p.Used()
 		}
+		i.RunsCut, i.ConnectionsCut = d.runs.cut(), d.connections.cut()
 	}
 	_ = json.NewEncoder(w).Encode(i)
 }
@@ -352,6 +360,14 @@ func (d *daemon) bootAndCheck(ctx context.Context, p *wire.Plan, ready *wire.Rea
 		return errors.Join(err, s.stop())
 	}
 	ready.Enforced, _ = json.Marshal(enforced)
+	ready.Tokens = nil
+	for _, vars := range s.access {
+		for name, v := range vars {
+			if strings.HasSuffix(name, "_TOKEN") {
+				ready.Tokens = append(ready.Tokens, v)
+			}
+		}
+	}
 	d.system = s
 	return nil
 }
