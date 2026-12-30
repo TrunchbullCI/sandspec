@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -40,8 +41,10 @@ const usage = `usage: sandspec-cloud <command> [flags]
   remove [--results]      delete the stack and its keys, and with --results
                           everything that it ever saved
 
-flags for all: --stack sandspec (or SANDSPEC_STACK), --region
-It uses the aws command and its sign-in. Never tested on AWS yet.
+flags for all: --cloud aws|gcp (or SANDSPEC_CLOUD; aws by default)
+               --stack sandspec (or SANDSPEC_STACK)
+               --region for aws, --project for gcp, when it is not the usual one
+It uses the aws or gcloud command and its sign-in. Never tested on either cloud yet.
 `
 
 func main() {
@@ -57,11 +60,13 @@ func (l *list) String() string     { return strings.Join(*l, " ") }
 func (l *list) Set(v string) error { *l = append(*l, v); return nil }
 
 type options struct {
-	stack, region, participant, out string
-	agents, scripts                 list
-	attempts, parallel              int
-	ttl                             time.Duration
-	results                         bool
+	cloud, project, stack, region string
+	participant, out              string
+	agents, scripts               list
+	attempts, parallel            int
+	ttl                           time.Duration
+	results                       bool
+	where                         string // the flags that chose the installation
 }
 
 var errUsage = errors.New("wrong usage")
@@ -76,6 +81,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&o.stack, "stack", os.Getenv("SANDSPEC_STACK"), "")
 	fs.StringVar(&o.region, "region", "", "")
+	fs.StringVar(&o.cloud, "cloud", cmp.Or(os.Getenv("SANDSPEC_CLOUD"), "aws"), "")
+	fs.StringVar(&o.project, "project", "", "")
 	fs.StringVar(&o.participant, "participant", "", "")
 	fs.StringVar(&o.out, "out", "", "")
 	fs.Var(&o.agents, "agent", "")
@@ -98,6 +105,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if o.stack == "" {
 		o.stack = "sandspec"
 	}
+	fs.Visit(func(f *flag.Flag) {
+		if slices.Contains([]string{"cloud", "project", "stack", "region"}, f.Name) {
+			o.where += " --" + f.Name + " " + f.Value.String()
+		}
+	})
 	a := &app{o: o, in: stdin, out: stdout, err: stderr}
 	err := a.command(ctx, args[0], rest)
 	if errors.Is(err, errUsage) {
@@ -133,7 +145,7 @@ func (a *app) command(ctx context.Context, name string, rest []string) error {
 			return err
 		}
 	}
-	s, err := findStack(ctx, a.o.stack, a.o.region)
+	s, err := find(ctx, a.o)
 	if err != nil {
 		return err
 	}
@@ -159,7 +171,7 @@ func (a *app) command(ctx context.Context, name string, rest []string) error {
 	return a.remove(ctx, s)
 }
 
-func (a *app) keys(ctx context.Context, s *stack, rest []string) error {
+func (a *app) keys(ctx context.Context, s install, rest []string) error {
 	if len(rest) == 1 || len(rest) == 2 && rest[0] != "set" && rest[0] != "remove" {
 		return errUsage
 	}
@@ -230,13 +242,13 @@ func newID(scenario, repository string, now time.Time) string {
 		scenario = repository[strings.LastIndex(repository, "/")+1:]
 	}
 	name := notInID.ReplaceAllString(strings.ToLower(scenario), "-")
-	name = strings.Trim(name[:min(40, len(name))], "-")
+	name = strings.Trim(name[:min(20, len(name))], "-")
 	var random [3]byte
 	_, _ = rand.Read(random[:])
 	return strings.TrimPrefix(name+"-"+now.UTC().Format("20060102-150405")+"-"+hex.EncodeToString(random[:]), "-")
 }
 
-func (a *app) start(ctx context.Context, s *stack, j cloudjob.Job) error {
+func (a *app) start(ctx context.Context, s install, j cloudjob.Job) error {
 	if err := s.start(ctx, j); err != nil {
 		return err
 	}
@@ -245,16 +257,16 @@ func (a *app) start(ctx context.Context, s *stack, j cloudjob.Job) error {
   %d attempts, %d at a time
 
 You can close this computer. Later:
-  sandspec-cloud status %s
-  sandspec-cloud fetch %s
-`, j.ID, j.Repository, j.Commit[:12], j.Attempts*(len(j.Agents)+len(j.Scripts)), j.Parallel, j.ID, j.ID)
+  sandspec-cloud status %s%s
+  sandspec-cloud fetch %s%s
+`, j.ID, j.Repository, j.Commit[:12], j.Attempts*(len(j.Agents)+len(j.Scripts)), j.Parallel, j.ID, a.o.where, j.ID, a.o.where)
 	return nil
 }
 
 // describe says how a run is. The runner cannot say that it died, so a status
 // that claims it is at work needs a runner that exists.
 func describe(st *cloudjob.Status, r *runnerState) string {
-	alive := r != nil && r.State != "STOPPED"
+	alive := r != nil && r.State != ended
 	switch {
 	case st != nil && st.Finished != nil:
 		return st.State
@@ -270,7 +282,7 @@ func describe(st *cloudjob.Status, r *runnerState) string {
 	return "ended early"
 }
 
-func (a *app) status(ctx context.Context, s *stack, rest []string) error {
+func (a *app) status(ctx context.Context, s install, rest []string) error {
 	runners, err := s.runners(ctx)
 	if err != nil {
 		return err
@@ -280,6 +292,7 @@ func (a *app) status(ctx context.Context, s *stack, rest []string) error {
 		if ids, err = s.runs(ctx); err != nil {
 			return err
 		}
+		ids = newest(ids)
 		if len(ids) == 0 {
 			fmt.Fprintln(a.err, "nothing has been started yet")
 			return nil
@@ -290,7 +303,7 @@ func (a *app) status(ctx context.Context, s *stack, rest []string) error {
 	fmt.Fprintln(w, "RUN\tSTATE\tATTEMPTS\tSTARTED")
 	problem := ""
 	for _, id := range ids {
-		st, err := s.status(ctx, id)
+		st, err := readStatus(ctx, s, id)
 		if err != nil {
 			return err
 		}
@@ -314,18 +327,18 @@ func (a *app) status(ctx context.Context, s *stack, rest []string) error {
 	if problem != "" {
 		fmt.Fprintf(a.out, "\nerror: %s\n", problem)
 	}
-	log, err := s.log(ctx, rest[0])
+	log, err := s.read(ctx, rest[0], "runner.log")
 	if err != nil {
 		return err
 	}
-	if lines := strings.Split(strings.TrimSpace(log), "\n"); log != "" {
+	if lines := strings.Split(strings.TrimSpace(string(log)), "\n"); len(log) > 0 {
 		fmt.Fprintf(a.out, "\n%s\n", strings.Join(lines[max(0, len(lines)-20):], "\n"))
 	}
 	return nil
 }
 
-func (a *app) fetch(ctx context.Context, s *stack, id string) error {
-	st, err := s.status(ctx, id)
+func (a *app) fetch(ctx context.Context, s install, id string) error {
+	st, err := readStatus(ctx, s, id)
 	if err != nil {
 		return err
 	}
@@ -349,13 +362,13 @@ func (a *app) fetch(ctx context.Context, s *stack, id string) error {
 	return nil
 }
 
-func (a *app) remove(ctx context.Context, s *stack) error {
-	what := "its keys; its results stay in the bucket " + s.bucket
-	if a.o.results {
-		what = "its keys and all results"
+func (a *app) remove(ctx context.Context, s install) error {
+	what, err := s.removal(a.o.results)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(a.err, "This ends running comparisons and deletes the stack %s, %s.\nType %s to go on: ", s.name, what, s.name)
-	if answer, err := readLine(a.in); err != nil || answer != s.name {
+	fmt.Fprintf(a.err, "This ends running comparisons and deletes %s, %s.\nType %s to go on: ", a.o.stack, what, a.o.stack)
+	if answer, err := readLine(a.in); err != nil || answer != a.o.stack {
 		return errors.New("nothing was deleted")
 	}
 	fmt.Fprintln(a.err, "deleting; this takes a few minutes")

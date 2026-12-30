@@ -1,5 +1,7 @@
 # Install sandspec in your AWS account
 
+For Google Cloud, see [gcp/README.md](gcp/README.md).
+
 Start a comparison from your laptop, close it, and collect the results later. The stack
 runs everything in your own account, and nothing in it runs between comparisons.
 
@@ -107,6 +109,7 @@ allowed repository can still reach the keys, as described above.
 
 ## If something goes wrong
 
+- **A simulation crashes:** its runner removes the VMs that it left.
 - **A runner dies:** the keeper removes its VMs as soon as no other runner is at work.
   Otherwise each VM ends when its `--ttl` is over, one hour by default.
 - **Few VMs start at a time:** a new AWS account can have a low limit for vCPUs. Each
