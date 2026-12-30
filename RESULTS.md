@@ -153,7 +153,7 @@ Each line has `time`, `at_ms` (since play began, and negative for what was done 
 | `start` | | play begins. `at_ms` is 0 |
 | `event` | `name` | an event of the scenario has happened |
 | `check` | `name`, `passed`, `detail` (string or null) | a check's first sample, and each time its result changed. Totals are in `result.json` |
-| `turn` | `participant`, `turn`, `asked_at_ms`, `result`, `detail` (string or null) | an answer. `result` is `acted`, `rejected`, `missed` or `left`. A harness works on its own and has one turn. Answers that did nothing are left out |
+| `turn` | `participant`, `turn`, `asked_at_ms`, `result`, `detail` (string or null) | an answer. `result` is `acted`, `rejected`, `missed` or `left`. A harness works on its own and has one turn. Answers that did nothing are left out, and so is saying again that there is nothing left to do |
 | `end` | `reason` | as `end` in `result.json` |
 | `grade` | `pass`, `score`, `notes` | |
 | `error` | `stage`, `message` | the attempt broke |
