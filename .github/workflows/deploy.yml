@@ -1,0 +1,20 @@
+name: Deploy templates
+on:
+  push:
+    branches: [main]
+    paths: [deploy/**, .github/workflows/deploy.yml]
+  pull_request:
+    paths: [deploy/**, .github/workflows/deploy.yml]
+permissions:
+  contents: read
+
+jobs:
+  aws:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pipx run cfn-lint==1.64.0 deploy/aws/template.yaml
+      - run: python3 deploy/aws/keeper_test.py

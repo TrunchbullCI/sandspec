@@ -1,0 +1,582 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  sandspec: compares coding agents on throwaway VMs in this account. Nothing in
+  it runs between comparisons. NOT YET TESTED ON AWS.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: What may run }
+        Parameters: [Repositories, MaxParallel, MaxHours]
+      - Label: { default: Machines and results }
+        Parameters: [VmSize, KeepResultsDays]
+      - Label: { default: Version }
+        Parameters: [SandspecVersion]
+    ParameterLabels:
+      Repositories: { default: Allowed GitHub repositories }
+      MaxParallel: { default: Attempts at a time }
+      MaxHours: { default: Longest comparison in hours }
+      VmSize: { default: Size of the VM for each attempt }
+      KeepResultsDays: { default: Delete results after this many days }
+      SandspecVersion: { default: Version of the runner }
+
+Parameters:
+  Repositories:
+    Type: String
+    Description: >-
+      OWNER/NAME, separated by commas without spaces. Their events and graders run
+      next to your model keys, so name only repositories that you trust.
+    AllowedPattern: "[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+(,[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)*"
+    ConstraintDescription: must be OWNER/NAME, separated by commas without spaces
+  MaxParallel:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 50
+    Description: The most VMs that one comparison may have. A new AWS account can have a low limit of its own.
+  MaxHours:
+    Type: Number
+    Default: 12
+    MinValue: 1
+    MaxValue: 72
+    Description: A comparison that is still running then is stopped. Finished attempts are kept.
+  VmSize:
+    Type: String
+    Default: t3.medium
+    AllowedValues: [t3.medium, t3.large, t3.xlarge, t4g.medium, t4g.large, t4g.xlarge]
+    Description: t4g sizes have ARM processors.
+  KeepResultsDays:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 3650
+    Description: 0 keeps them until you delete them.
+  SandspecVersion:
+    Type: String
+    Default: v0.4.0 # the first release that has the runner
+    AllowedPattern: "v[0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.-]*|[0-9a-f]{40}"
+    ConstraintDescription: must be a version such as v0.4.0, or a full commit hash
+    Description: Of the runner only. A simulation uses the sandspec version in its own go.mod.
+
+Mappings:
+  Sizes:
+    t3.medium: { Arch: amd64 }
+    t3.large: { Arch: amd64 }
+    t3.xlarge: { Arch: amd64 }
+    t4g.medium: { Arch: arm64 }
+    t4g.large: { Arch: arm64 }
+    t4g.xlarge: { Arch: arm64 }
+
+Conditions:
+  ResultsExpire: !Not [!Equals [!Ref KeepResultsDays, 0]]
+
+Resources:
+  # The network. Both kinds of machine get a public address, because a NAT
+  # gateway would cost more than everything else here. Neither accepts a
+  # connection from outside.
+  Network:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.71.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
+  Internet:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
+  InternetAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Network, InternetGatewayId: !Ref Internet }
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Network
+      CidrBlock: 10.71.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Network
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
+  RouteOut:
+    Type: AWS::EC2::Route
+    DependsOn: InternetAttachment
+    Properties: { RouteTableId: !Ref Routes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Internet }
+  SubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref Subnet, RouteTableId: !Ref Routes }
+  RunnerGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: The runner accepts nothing. It uses HTTPS, and SSH to the VMs.
+      VpcId: !Ref Network
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS }
+  VmGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: A VM accepts SSH from the runner only. The sandbox in it has its own network rules.
+      VpcId: !Ref Network
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 22, ToPort: 22, SourceSecurityGroupId: !Ref RunnerGroup, Description: The runner }
+      SecurityGroupEgress:
+        - { IpProtocol: "-1", CidrIp: 0.0.0.0/0, Description: Packages and what sandboxes allow }
+  RunnerToVm:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref RunnerGroup
+      IpProtocol: tcp
+      FromPort: 22
+      ToPort: 22
+      DestinationSecurityGroupId: !Ref VmGroup
+      Description: SSH to the VMs
+
+  # Every VM starts from this. It has no role, so nothing on it can act in the
+  # account. Turning itself off deletes it.
+  VmTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Sub
+          - resolve:ssm:/aws/service/canonical/ubuntu/server/26.04/stable/current/${Arch}/hvm/ebs-gp3/ami-id
+          - { Arch: !FindInMap [Sizes, !Ref VmSize, Arch] }
+        InstanceType: !Ref VmSize
+        InstanceInitiatedShutdownBehavior: terminate
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            SubnetId: !Ref Subnet
+            Groups: [!Ref VmGroup]
+            AssociatePublicIpAddress: true
+            DeleteOnTermination: true
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs: { VolumeSize: 16, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+        MetadataOptions: { HttpEndpoint: enabled, HttpTokens: required, HttpPutResponseHopLimit: 1 }
+        TagSpecifications:
+          - ResourceType: instance
+            Tags: [{ Key: sandspec-stack, Value: !Ref AWS::StackName }]
+          - ResourceType: volume
+            Tags: [{ Key: sandspec-stack, Value: !Ref AWS::StackName }]
+
+  # Keys are added after the installation. An update leaves them alone, because
+  # this text never changes.
+  Keys:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Model keys for sandspec, as names and values such as ANTHROPIC_API_KEY
+      SecretString: "{}"
+
+  Results:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }] }
+      LifecycleConfiguration:
+        Rules:
+          - { Id: unfinished-uploads, Status: Enabled, AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 } }
+          - !If
+            - ResultsExpire
+            - { Id: old-results, Status: Enabled, Prefix: runs/, ExpirationInDays: !Ref KeepResultsDays }
+            - !Ref AWS::NoValue
+  ResultsPolicy:
+    Type: AWS::S3::BucketPolicy
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref Results
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EncryptedConnectionsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt Results.Arn, !Sub "${Results.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  RunnerLog:
+    Type: AWS::Logs::LogGroup
+    Properties: { RetentionInDays: 30 }
+  KeeperLog:
+    Type: AWS::Logs::LogGroup
+    Properties: { RetentionInDays: 30 }
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterSettings: [{ Name: containerInsights, Value: disabled }]
+
+  # What Fargate itself needs before the runner starts.
+  StartRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: log
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - { Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt RunnerLog.Arn }
+
+  # What the runner and the simulation in it may do.
+  RunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition: { StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId } }
+      Policies:
+        - PolicyName: runner
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: StartVmsFromTheTemplateOnly
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource: "*"
+                Condition:
+                  ArnLike: { "ec2:LaunchTemplate": !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${VmTemplate}" }
+                  Bool: { "ec2:IsLaunchTemplateResource": "true" }
+              - Sid: NoOtherSize
+                Effect: Deny
+                Action: ec2:RunInstances
+                Resource: !Sub "arn:${AWS::Partition}:ec2:*:*:instance/*"
+                Condition: { StringNotEquals: { "ec2:InstanceType": !Ref VmSize } }
+              - Sid: TagVmsWhileStartingThem
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+                Condition: { StringEquals: { "ec2:CreateAction": RunInstances } }
+              - Sid: FindTheImage
+                Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/canonical/*"
+              - Sid: EndVmsOfThisStack
+                Effect: Allow
+                Action: ec2:TerminateInstances
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition: { StringEquals: { "aws:ResourceTag/sandspec-stack": !Ref AWS::StackName } }
+              - Sid: ListVms # AWS cannot limit this to some of them
+                Effect: Allow
+                Action: ec2:DescribeInstances
+                Resource: "*"
+              - Sid: ReadKeys
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref Keys
+              - Sid: ReadJobs
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${Results.Arn}/runs/*/job.json"
+              - Sid: SaveResults
+                Effect: Allow
+                Action: ["s3:PutObject", "s3:AbortMultipartUpload"]
+                Resource:
+                  - !Sub "${Results.Arn}/runs/*/status.json"
+                  - !Sub "${Results.Arn}/runs/*/runner.log"
+                  - !Sub "${Results.Arn}/runs/*/results/*"
+              - Sid: SeeWhatIsSaved
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Results.Arn
+                Condition: { StringLike: { "s3:prefix": "runs/*" } }
+
+  Runner:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub "${AWS::StackName}-runner"
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: { CpuArchitecture: ARM64, OperatingSystemFamily: LINUX }
+      Cpu: "1024"
+      Memory: "3072"
+      ExecutionRoleArn: !GetAtt StartRole.Arn
+      TaskRoleArn: !GetAtt RunnerRole.Arn
+      Volumes: [{ Name: aws }]
+      ContainerDefinitions:
+        # Lends the aws command to the runner and ends.
+        - Name: aws
+          Image: public.ecr.aws/aws-cli/aws-cli:2.44.8@sha256:907b541299a1205cec6fb80ac7c4aec3c7bff7159b1cf5e2241a03fe253e60a1
+          Essential: false
+          EntryPoint: [sh, -c]
+          Command: ["cp -a /usr/local/aws-cli/v2/current/. /aws/"]
+          MountPoints: [{ SourceVolume: aws, ContainerPath: /aws }]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref RunnerLog, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: run }
+        - Name: runner
+          Image: public.ecr.aws/docker/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+          Essential: true
+          DependsOn: [{ ContainerName: aws, Condition: SUCCESS }]
+          EntryPoint: [sh, -c]
+          Command:
+            - >-
+              export PATH="/aws/bin:$PATH" &&
+              go install "github.com/TrunchbullCI/sandspec/cmd/sandspec-runner@$SANDSPEC_VERSION" &&
+              exec sandspec-runner
+          StopTimeout: 120
+          LinuxParameters: { InitProcessEnabled: true }
+          MountPoints: [{ SourceVolume: aws, ContainerPath: /aws, ReadOnly: true }]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref RunnerLog, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: run }
+          Environment:
+            - { Name: HOME, Value: /root }
+            - { Name: GOTOOLCHAIN, Value: auto } # the image turns off newer versions
+            - { Name: SANDSPEC_VERSION, Value: !Ref SandspecVersion }
+            - { Name: SANDSPEC_REPOSITORIES, Value: !Ref Repositories }
+            - { Name: SANDSPEC_BUCKET, Value: !Ref Results }
+            - { Name: SANDSPEC_SECRET, Value: !Ref Keys }
+            - { Name: SANDSPEC_TEMPLATE, Value: !Sub "${VmTemplate}:${VmTemplate.LatestVersionNumber}" }
+            - { Name: SANDSPEC_SIZE, Value: !Ref VmSize }
+            - { Name: SANDSPEC_MAX_PARALLEL, Value: !Ref MaxParallel }
+            - { Name: SANDSPEC_MAX_HOURS, Value: !Ref MaxHours }
+
+  # Starts and stops runners, and removes what they leave behind.
+  KeeperRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: keeper
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ["logs:CreateLogStream", "logs:PutLogEvents"]
+                Resource: !GetAtt KeeperLog.Arn
+              - Sid: StartRunners
+                Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-runner:*"
+                Condition: { ArnEquals: { "ecs:cluster": !GetAtt Cluster.Arn } }
+              - Sid: SeeAndStopRunners
+                Effect: Allow
+                Action: ["ecs:ListTasks", "ecs:DescribeTasks", "ecs:StopTask"]
+                Resource: "*"
+                Condition: { ArnEquals: { "ecs:cluster": !GetAtt Cluster.Arn } }
+              - Sid: GiveRunnersTheirRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: [!GetAtt StartRole.Arn, !GetAtt RunnerRole.Arn]
+                Condition: { StringEquals: { "iam:PassedToService": ecs-tasks.amazonaws.com } }
+              - Sid: WriteJobs
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${Results.Arn}/runs/*/job.json"
+              - Sid: ListVms
+                Effect: Allow
+                Action: ec2:DescribeInstances
+                Resource: "*"
+              - Sid: EndVmsOfThisStack
+                Effect: Allow
+                Action: ec2:TerminateInstances
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition: { StringEquals: { "aws:ResourceTag/sandspec-stack": !Ref AWS::StackName } }
+  Keeper:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Starts and stops sandspec runners, and removes what they leave behind
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt KeeperRole.Arn
+      Timeout: 900
+      MemorySize: 256
+      LoggingConfig: { LogGroup: !Ref KeeperLog }
+      Environment:
+        Variables:
+          STACK: !Ref AWS::StackName
+          CLUSTER: !Ref Cluster
+          RUNNER: !Ref Runner
+          SUBNET: !Ref Subnet
+          GROUP: !Ref RunnerGroup
+          BUCKET: !Ref Results
+          REPOSITORIES: !Ref Repositories
+          MAX_HOURS: !Ref MaxHours
+      Code:
+        ZipFile: |
+          import json, os, re, time, urllib.request
+          import boto3
+
+          ec2, ecs, s3 = boto3.client("ec2"), boto3.client("ecs"), boto3.client("s3")
+          env = os.environ
+
+
+          def vms(*states):
+              pages = ec2.get_paginator("describe_instances").paginate(Filters=[
+                  {"Name": "tag:sandspec-stack", "Values": [env["STACK"]]},
+                  {"Name": "instance-state-name", "Values": list(states)}])
+              return [i for p in pages for r in p["Reservations"] for i in r["Instances"]]
+
+
+          def end(machines):
+              ids = [i["InstanceId"] for i in machines]
+              for n in range(0, len(ids), 100):
+                  print("ending", ids[n:n + 100])
+                  ec2.terminate_instances(InstanceIds=ids[n:n + 100])
+
+
+          def runners(status):
+              pages = ecs.get_paginator("list_tasks").paginate(cluster=env["CLUSTER"], desiredStatus=status)
+              arns = [a for p in pages for a in p["taskArns"]]
+              found = []
+              for n in range(0, len(arns), 100):
+                  found += ecs.describe_tasks(cluster=env["CLUSTER"], tasks=arns[n:n + 100])["tasks"]
+              return found
+
+
+          def stop(task, reason):
+              ecs.stop_task(cluster=env["CLUSTER"], task=task["taskArn"], reason=reason)
+
+
+          def start(job):
+              run = str(job.get("id", ""))
+              if len(run) > 80 or not re.fullmatch("[a-z0-9]+(-[a-z0-9]+)*", run):
+                  raise ValueError("the run has no valid ID")
+              allowed = env["REPOSITORIES"].split(",")
+              if str(job.get("repository")).lower() not in [r.lower() for r in allowed]:
+                  raise ValueError(f"this stack does not allow {job.get('repository')}; it allows {', '.join(allowed)}")
+              # A second run with the same ID is refused.
+              s3.put_object(Bucket=env["BUCKET"], Key=f"runs/{run}/job.json", Body=json.dumps(job).encode(), IfNoneMatch="*")
+              answer = ecs.run_task(
+                  cluster=env["CLUSTER"], taskDefinition=env["RUNNER"], launchType="FARGATE", count=1, startedBy=run,
+                  networkConfiguration={"awsvpcConfiguration": {
+                      "subnets": [env["SUBNET"]], "securityGroups": [env["GROUP"]], "assignPublicIp": "ENABLED"}},
+                  overrides={"containerOverrides": [{"name": "runner", "environment": [{"name": "SANDSPEC_RUN", "value": run}]}]})
+              if not answer["tasks"]:
+                  raise RuntimeError(f"AWS did not start the runner: {answer.get('failures')}")
+              return {"run": run}
+
+
+          def clean():
+              # The VMs come first. One in this list whose runner is missing from
+              # the later list cannot belong to a runner that has just started.
+              machines, now = vms("pending", "running", "stopping", "stopped"), time.time()
+              active = runners("RUNNING")
+              for t in active:
+                  if now - t["createdAt"].timestamp() > (int(env["MAX_HOURS"]) + 1) * 3600:
+                      stop(t, "it ran too long")
+
+              def left(i):
+                  expires = {t["Key"]: t["Value"] for t in i["Tags"]}.get("simbox-expires", "")
+                  return not active or expires.isdigit() and now > int(expires) + 300
+
+              end([i for i in machines if left(i)])
+
+
+          def drain():
+              for t in runners("RUNNING"):
+                  stop(t, "the stack is being deleted")
+              deadline = time.time() + 780
+              while time.time() < deadline:
+                  end(vms("pending", "running", "stopping", "stopped"))
+                  busy = [t for t in runners("STOPPED") if t["lastStatus"] != "STOPPED"] + runners("RUNNING")
+                  if not busy and not vms("pending", "running", "stopping", "stopped", "shutting-down"):
+                      return
+                  time.sleep(5)
+              raise RuntimeError("some runners or VMs did not end in time; delete the stack again")
+
+
+          def stack_event(event, context):
+              status, reason = "SUCCESS", ""
+              try:
+                  if event["RequestType"] == "Delete":
+                      drain()
+              except Exception as e:
+                  print("failed:", e)
+                  status, reason = "FAILED", str(e)[:500]
+              body = json.dumps({"Status": status, "Reason": reason, "PhysicalResourceId": env["STACK"] + "-cleanup",
+                                 **{k: event[k] for k in ("StackId", "RequestId", "LogicalResourceId")}}).encode()
+              urllib.request.urlopen(urllib.request.Request(event["ResponseURL"], data=body, method="PUT", headers={"Content-Type": ""}), timeout=30)
+
+
+          def handler(event, context):
+              if "ResponseURL" in event:
+                  return stack_event(event, context)
+              action = event.get("action", "clean")
+              if action == "start":
+                  return start(event["job"])
+              if action == "stop":
+                  found = [t for t in runners("RUNNING") if t.get("startedBy") == event["run"]]
+                  for t in found:
+                      stop(t, "stopped by a person")
+                  return {"stopped": len(found)}
+              if action == "list":
+                  return {"runs": [{"run": t.get("startedBy", ""), "state": t["lastStatus"], "reason": t.get("stoppedReason", "")}
+                                   for s in ("RUNNING", "STOPPED") for t in runners(s)]}
+              return clean()
+
+  Hourly:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Removes what sandspec runners left behind
+      ScheduleExpression: rate(1 hour)
+      Targets: [{ Id: keeper, Arn: !GetAtt Keeper.Arn, Input: '{"action":"clean"}' }]
+  HourlyPermission:
+    Type: AWS::Lambda::Permission
+    Properties: { FunctionName: !Ref Keeper, Action: "lambda:InvokeFunction", Principal: events.amazonaws.com, SourceArn: !GetAtt Hourly.Arn }
+  RunnerStopped:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Removes what a sandspec runner left behind when it ends
+      EventPattern:
+        source: [aws.ecs]
+        detail-type: [ECS Task State Change]
+        detail: { clusterArn: [!GetAtt Cluster.Arn], lastStatus: [STOPPED] }
+      Targets: [{ Id: keeper, Arn: !GetAtt Keeper.Arn, Input: '{"action":"clean"}' }]
+  RunnerStoppedPermission:
+    Type: AWS::Lambda::Permission
+    Properties: { FunctionName: !Ref Keeper, Action: "lambda:InvokeFunction", Principal: events.amazonaws.com, SourceArn: !GetAtt RunnerStopped.Arn }
+
+  # Deleted before everything that it depends on, so runners and VMs are gone
+  # before their network and permissions are.
+  Cleanup:
+    Type: Custom::SandspecCleanup
+    DependsOn: [RouteOut, SubnetRoutes, RunnerToVm, VmTemplate, ResultsPolicy]
+    Properties:
+      ServiceToken: !GetAtt Keeper.Arn
+      ServiceTimeout: 900
+
+  # For people who should start comparisons but not administer the account. It
+  # is attached to nobody.
+  UserPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Start, stop and fetch sandspec comparisons
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Action: "cloudformation:DescribeStacks", Resource: !Ref AWS::StackId }
+          - { Effect: Allow, Action: "lambda:InvokeFunction", Resource: !GetAtt Keeper.Arn }
+          - { Effect: Allow, Action: "s3:GetObject", Resource: !Sub "${Results.Arn}/runs/*" }
+          - Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt Results.Arn
+            Condition: { StringLike: { "s3:prefix": "runs/*" } }
+
+Outputs:
+  Keeper: { Description: Starts and stops comparisons, Value: !Ref Keeper }
+  Bucket: { Description: Results. Deleting the stack keeps this bucket., Value: !Ref Results }
+  Secret: { Description: Put your model keys here, Value: !Ref Keys }
+  Repositories: { Description: Allowed repositories, Value: !Ref Repositories }
+  UserPolicy: { Description: Attach this to people who should start comparisons, Value: !Ref UserPolicy }
