@@ -120,6 +120,26 @@ func TestNothingWrittenHasASecret(t *testing.T) {
 	}
 }
 
+// Only answers that did something are turns. In a dynamic scenario an agent is
+// asked again after it has said that it is done.
+func TestTurnsThatCount(t *testing.T) {
+	var events []Event
+	answer := func(player string, c Command) {
+		action, _ := json.Marshal(c)
+		events = append(events, Event{Type: EventObserve, Player: player}, Event{Type: EventAction, Player: player, Turn: len(events), Action: action})
+	}
+	for _, player := range []string{"a", "b"} {
+		for _, c := range []Command{{Run: "true"}, {}, {Done: true}, {Done: true}, {Done: true}, {Run: "again"}, {Done: true}, {}, {Run: "last", Done: true}, {Done: true}} {
+			answer(player, c)
+		}
+	}
+	var s scene
+	s.follow(events)
+	if len(s.moments) != 10 {
+		t.Errorf("%d turns, want 5 of each", len(s.moments))
+	}
+}
+
 func TestResultFile(t *testing.T) {
 	f := testFolder(t, 2)
 	read := func() (d map[string]any) {

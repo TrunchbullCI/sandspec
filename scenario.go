@@ -204,8 +204,9 @@ func HTTPGet(port int, path string) Do {
 }
 
 // Harness is an agent that runs a harness declared in the sandbox: "codex",
-// "claude-code", or the Name of your own. It works on its own until it is done, so it takes one turn, or acts
-// throughout a [Dynamic] scenario with a [WallClock].
+// "claude-code", or the Name of your own. It works on its own until it is done,
+// so it takes one turn. A [Dynamic] scenario needs the [WallClock] for it, and
+// goes on when it has finished. It is not started again.
 type Harness string
 
 // Join reports a mistake: a Harness only works in a [Scenario].
@@ -221,6 +222,13 @@ type harnessAgent struct {
 func (h harnessAgent) Join(context.Context, Seat) (Player, error) { return h, nil }
 
 func (h harnessAgent) Act(ctx context.Context, t Turn) (json.RawMessage, error) {
+	h.world.mu.Lock()
+	_, finished := h.world.harnesses[h.name]
+	h.world.mu.Unlock()
+	if finished { // a Dynamic scenario goes on without it
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	r, err := h.world.live.RunHarness(ctx, h.name, io.Discard)
 	h.world.mu.Lock()
 	h.world.harnesses[h.name] = r

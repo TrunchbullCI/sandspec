@@ -58,25 +58,7 @@ func (s *scene) complete(ctx context.Context, l *sandbox.Live, a *Attempt) *scen
 	if !s.began.IsZero() {
 		s.moments = append(s.moments, moment{at: s.began, kind: "start"})
 	}
-	asked := map[string]time.Time{}
-	results := map[EventType]string{EventAction: "acted", EventReject: "rejected", EventMiss: "missed", EventLeave: "left"}
-	for _, e := range a.Log.Events {
-		switch e.Type {
-		case EventObserve:
-			asked[e.Player] = e.at
-		case EventAction, EventReject, EventMiss, EventLeave:
-			var c Command
-			if e.Type == EventAction && json.Unmarshal(e.Action, &c) == nil && c == (Command{}) {
-				continue // it only looked
-			}
-			s.moments = append(s.moments, moment{at: e.at, kind: "turn", name: e.Player, turn: e.Turn, asked: asked[e.Player], result: results[e.Type], detail: e.Reason})
-		case EventEnd:
-			s.ended = e.at
-			s.moments = append(s.moments, moment{at: e.at, kind: "end", detail: e.Reason})
-		case EventGrade:
-			s.moments = append(s.moments, moment{at: e.at, kind: "grade", grade: e.Grade})
-		}
-	}
+	s.follow(a.Log.Events)
 	if a.Err != nil {
 		if stopped {
 			s.stage = "stopped"
@@ -89,6 +71,35 @@ func (s *scene) complete(ctx context.Context, l *sandbox.Live, a *Attempt) *scen
 	}
 	slices.SortStableFunc(s.moments, func(a, b moment) int { return a.at.Compare(b.at) })
 	return s
+}
+
+// follow adds what the engine wrote down.
+func (s *scene) follow(events []Event) {
+	asked := map[string]time.Time{}
+	finished := map[string]bool{} // said so with its last answer
+	results := map[EventType]string{EventAction: "acted", EventReject: "rejected", EventMiss: "missed", EventLeave: "left"}
+	for _, e := range events {
+		switch e.Type {
+		case EventObserve:
+			asked[e.Player] = e.at
+		case EventAction, EventReject, EventMiss, EventLeave:
+			var c Command
+			if e.Type == EventAction && json.Unmarshal(e.Action, &c) == nil && c.Run == "" {
+				// It only looked, or says again that it is done: a Dynamic
+				// scenario goes on, and keeps asking.
+				if !c.Done || finished[e.Player] {
+					continue
+				}
+			}
+			finished[e.Player] = c.Done
+			s.moments = append(s.moments, moment{at: e.at, kind: "turn", name: e.Player, turn: e.Turn, asked: asked[e.Player], result: results[e.Type], detail: e.Reason})
+		case EventEnd:
+			s.ended = e.at
+			s.moments = append(s.moments, moment{at: e.at, kind: "end", detail: e.Reason})
+		case EventGrade:
+			s.moments = append(s.moments, moment{at: e.at, kind: "grade", grade: e.Grade})
+		}
+	}
 }
 
 // cleanError hides a secret in the text of an error.

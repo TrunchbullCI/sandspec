@@ -345,3 +345,31 @@ func TestHarnessPlaysAScenario(t *testing.T) {
 		}
 	}
 }
+
+// A dynamic scenario goes on after the harness is done, which must not start
+// it again: that costs money and replaces what is known of the first run.
+func TestHarnessStartsOnce(t *testing.T) {
+	s := newStub(t, func(w http.ResponseWriter, _ int, body string) { openai(w, body, "echo fixed > /work/state") })
+	box := desk(sandbox.File{Path: "/work/state", Content: "fine\n", Owner: "dev"}, sandbox.Harness{
+		Agent: harness.Codex{Version: codexVersion}, User: "dev", Dir: "/work", Upstream: s.url,
+		Goal: "Write fixed into state.", Model: "gpt-stub", Timeout: time.Minute, Key: harness.KeyValue(fakeKey),
+	})
+	scenario := sim.Scenario{
+		Name: "goes-on", Sandbox: box, Mode: sim.Dynamic{TickRate: 4, Duration: 30 * time.Second},
+		Participants: []sim.Participant{{Name: "dev", User: "dev", Agent: sim.Harness("codex")}},
+		Grader:       func(context.Context, *sandbox.Live, sim.Record) (sim.Grade, error) { return sim.Grade{Pass: true}, nil },
+	}
+	r, err := scenario.Run(t.Context(), vm(t), sim.Options{}, sandbox.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts := 0
+	for _, e := range r.Attempts[0].Transcript {
+		if e.Start != nil {
+			starts++
+		}
+	}
+	if h := r.Attempts[0].Harnesses["codex"]; starts != 1 || !h.Done {
+		t.Errorf("it was started %d times; %+v", starts, h.Summary)
+	}
+}
