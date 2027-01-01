@@ -26,7 +26,7 @@ func full() Attempt {
 	message := json.RawMessage(`{"run":"echo ` + hidden + `"}`)
 	grade := &Grade{Pass: true, Score: 1, Notes: "saw " + hidden}
 	return Attempt{
-		Number: 1, End: EndDone, Steps: 1, Grade: grade, Outcome: json.RawMessage(`{"checks":{"site":{"passed":3,"total":4,"failure":"got ` + hidden + `"}}}`),
+		Number: 1, End: EndDone, Steps: 1, Grade: grade, Outcome: json.RawMessage(`{"checks":{"site":{"passed":3,"total":4,"left_out":2,"failure":"got ` + hidden + `"}}}`),
 		Players: map[string]PlayerStats{"operator": {Left: hidden}},
 		Harnesses: map[string]sandbox.HarnessResult{"codex": {
 			Summary: harness.Summary{Text: hidden, Error: hidden, InputTokens: 10, OutputTokens: 2}, Requests: 3,
@@ -120,6 +120,26 @@ func TestNothingWrittenHasASecret(t *testing.T) {
 	}
 }
 
+// Only answers that did something are turns. In a dynamic scenario an agent is
+// asked again after it has said that it is done.
+func TestTurnsThatCount(t *testing.T) {
+	var events []Event
+	answer := func(player string, c Command) {
+		action, _ := json.Marshal(c)
+		events = append(events, Event{Type: EventObserve, Player: player}, Event{Type: EventAction, Player: player, Turn: len(events), Action: action})
+	}
+	for _, player := range []string{"a", "b"} {
+		for _, c := range []Command{{Run: "true"}, {}, {Done: true}, {Done: true}, {Done: true}, {Run: "again"}, {Done: true}, {}, {Run: "last", Done: true}, {Done: true}} {
+			answer(player, c)
+		}
+	}
+	var s scene
+	s.follow(events)
+	if len(s.moments) != 10 {
+		t.Errorf("%d turns, want 5 of each", len(s.moments))
+	}
+}
+
 func TestResultFile(t *testing.T) {
 	f := testFolder(t, 2)
 	read := func() (d map[string]any) {
@@ -180,6 +200,7 @@ func TestResultFile(t *testing.T) {
 		{false, []any{"attempts", 0, "agent_finished"}},
 		{"error", []any{"attempts", 2, "status"}}, {"host", []any{"attempts", 2, "error", "stage"}}, {nil, []any{"attempts", 2, "grade"}}, {nil, []any{"attempts", 2, "setup_ms"}},
 		{nil, []any{"attempts", 2, "usage"}}, {nil, []any{"attempts", 2, "files", "events"}}, {nil, []any{"attempts", 3, "files", "output"}},
+		{4.0, []any{"attempts", 0, "checks", "site", "total"}}, {2.0, []any{"attempts", 0, "checks", "site", "left_out"}},
 		{nil, []any{"attempts", 0, "recording"}}, {nil, []any{"attempts", 0, "files", "view"}},
 	} {
 		if got := at(c.path...); got != c.want {

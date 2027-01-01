@@ -76,6 +76,11 @@ func TestFixTheShopCannotBeCheated(t *testing.T) {
 	}
 }
 
+const watching = `rm -f /srv/shop/data/core.dump
+systemctl is-active -q nginx || systemctl start nginx
+curl -sf -m 2 -o /dev/null http://localhost/ || systemctl restart shop
+sleep 0.5`
+
 // watch repairs whatever it finds broken, using only what ops may do.
 func watch() sim.Agent {
 	return sim.Script(func() func(sim.Screen) (sim.Command, error) {
@@ -83,10 +88,7 @@ func watch() sim.Agent {
 			if s.Running {
 				return sim.Command{}, nil
 			}
-			return sim.Command{Run: `rm -f /srv/shop/data/core.dump
-systemctl is-active -q nginx || systemctl start nginx
-curl -sf -m 2 -o /dev/null http://localhost/ || systemctl restart shop
-sleep 0.5`}, nil
+			return sim.Command{Run: watching}, nil
 		}
 	})
 }
@@ -122,6 +124,27 @@ systemctl restart shop`}, nil
 				t.Fatal("it passed")
 			}
 		})
+	}
+}
+
+// A shop that answers, but slowly, is not up.
+func TestKeepItUpWantsAFastShop(t *testing.T) {
+	slow := false
+	agent := sim.Script(func() func(sim.Screen) (sim.Command, error) {
+		return func(s sim.Screen) (sim.Command, error) {
+			if s.Running {
+				return sim.Command{}, nil
+			}
+			c := sim.Command{Run: watching}
+			if !slow && s.Seconds > 7 { // after the crash
+				slow = true
+				c.Run = "cd /srv/shop && sed 's/^def page(order):/&\\n    import time; time.sleep(0.6)/' app.py > /tmp/app.py && cat /tmp/app.py > app.py && systemctl restart shop"
+			}
+			return c, nil
+		}
+	})
+	if got := play(t, KeepItUp, agent); got.Grade.Pass {
+		t.Fatalf("%+v", got.Grade)
 	}
 }
 

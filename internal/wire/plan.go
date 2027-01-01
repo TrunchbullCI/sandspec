@@ -3,6 +3,7 @@ package wire
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"time"
 )
 
@@ -266,6 +267,29 @@ type Progress struct {
 	Text  string `json:"text,omitempty"`
 	Error string `json:"error,omitempty"`
 	Ready *Ready `json:"ready,omitempty"`
+}
+
+// Ask is a request for pages of a web server in the sandbox.
+type Ask struct {
+	Port  int      `json:"port"`
+	Paths []string `json:"paths"`
+	// Every is the time from the start to the first request, and from each
+	// request to the next. Zero is for a single one, made at once.
+	Every time.Duration `json:"every,omitempty"`
+	Limit time.Duration `json:"limit,omitempty"` // for each answer
+	Body  int           `json:"body"`            // bytes of each to send
+}
+
+// Answer is one line of the answer to an Ask, in any order.
+type Answer struct {
+	N      int           `json:"n"` // index of the path
+	Took   time.Duration `json:"took"`
+	Status int           `json:"status,omitempty"`
+	Header http.Header   `json:"header,omitempty"`
+	Body   []byte        `json:"body,omitempty"`
+	Error  string        `json:"error,omitempty"`
+	// Lost is set when there was no room to keep it for a slow connection.
+	Lost bool `json:"lost,omitempty"`
 }
 
 // Chunk is one line of a running command's answer.

@@ -310,7 +310,8 @@ var KeepItUp = sim.Scenario{
 		{Name: "rush", At: 20 * time.Second, Do: sim.Traffic{Port: 80, Path: "/?order=rush", Requests: 200}.Send},
 		{Name: "web server stops", At: 22 * time.Second, When: sim.Passing("site", 3*time.Second), Do: sim.StopService("nginx")},
 	},
-	Checks: []sim.Check{{Name: "site", Probe: order}}, // sampled every tick
+	// Asked every tick, by the clock of the VM. The limit is on the shop's own time.
+	Checks: []sim.Check{{Name: "site", Port: 80, Path: newOrder, Judge: receipt, Limit: 250 * time.Millisecond}},
 	Grader: func(_ context.Context, _ *sandbox.Live, r sim.Record) (sim.Grade, error) {
 		up := r.Uptime("site")
 		return sim.Grade{Pass: up >= 0.7, Score: up}, nil
@@ -322,6 +323,21 @@ Everything that breaks can be repaired as `ops`: it may restart `shop` and
 `nginx`, and it owns enough of `/srv/shop/data` to delete the file that fills the
 disk. A test solves every demo as the agent's own user, so none asks for more
 than the declaration grants.
+
+A check measures the sandbox and not the connection to it. With `WallClock` the helper on
+the VM makes every request when it is due, times it, and keeps the answer until the
+connection takes it:
+
+- A slow or stalled connection delays answers and changes none. After play the attempt
+  waits up to 30 seconds for the rest.
+- No answer within `Limit`, a refused connection, and a VM too busy to ask on time all
+  count as failed. An agent cannot gain by keeping its own VM busy.
+- Only an answer that the helper has and the connection never brought is left out. If that
+  is more than 5% of a check's samples the attempt is broken, not failed: the uptime could
+  be off by more than that. An agent whose pages are big enough to fill a slow connection
+  can break its attempt this way, but a broken attempt has no grade.
+- `Passing` looks at these answers too. A stalled connection can make such an event late,
+  because no event can reach the sandbox while it stands still.
 
 With `WallClock` thinking costs time. With `Stepped` the whole sandbox is frozen while
 an agent thinks. Kernel clocks keep counting while it is frozen, so a timer may
