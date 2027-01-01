@@ -176,7 +176,10 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // KillService kills a service's processes, as a crash would. Its Restart
 // setting decides what follows.
 func KillService(name string) Do {
-	return Exec("systemctl kill --signal=KILL " + shellQuote(name))
+	// systemd 255 can say this once every process has got the signal: it goes on
+	// to their threads, and tries to open those like processes.
+	return Exec("said=$(LC_ALL=C systemctl kill --signal=KILL " + shellQuote(name) + ` 2>&1) && exit
+case $said in *"auxiliary processes: Invalid argument"*) ;; *) echo "$said" >&2; exit 1 ;; esac`)
 }
 
 // StopService stops a service. An agent that starts it at the same moment does
