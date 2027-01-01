@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -86,18 +87,48 @@ type Progress struct {
 	Checks  map[string]CheckRecord
 }
 
-// Passing is true once a check has passed without a break for a while.
+// Passing is true once a check has passed without a break for a while. With a
+// slow connection it can become true later, but not without the answers.
 func Passing(check string, during time.Duration) func(Progress) bool {
 	return func(p Progress) bool {
 		c := p.Checks[check]
-		return c.Total > 0 && c.Failure == "" && p.Elapsed-c.Since >= during
+		return c.Total > 0 && c.Failure == "" && c.Last-c.Since >= during
 	}
 }
 
-// Check probes the sandbox from outside.
+// Check requests a page from a web server in the sandbox after every turn or
+// tick, from outside. With the [WallClock] the requests are made by the clock
+// of the VM. What the server does decides the result. So does a VM that is too
+// busy to ask, but not the connection between it and this program.
 type Check struct {
-	Name  string
-	Probe Do // an error means it failed
+	Name string
+	Port int // has to be in Network.Open
+	// Path returns the path of the next request, such as "/". With the
+	// [WallClock] it is called for all of them before play begins.
+	Path func() string
+	// Judge returns an error if the answer to a path is wrong. It gets the first
+	// 64 KB of the body. The default wants the status 200.
+	Judge func(path string, page sandbox.Page) error
+	// Limit is how long the server may take, measured on the VM. The default
+	// is 2 seconds.
+	Limit time.Duration
+
+	// Probe is for what a request cannot tell, instead of Port and Path. An
+	// error means it failed. It runs in this program, so the [WallClock],
+	// which would count the time on the way, does not allow it.
+	Probe Do
+}
+
+func (c Check) judge(path string, a sandbox.Answer) error {
+	switch {
+	case a.Err != nil:
+		return a.Err
+	case c.Judge != nil:
+		return c.Judge(path, a.Page)
+	case a.Page.Status != http.StatusOK:
+		return fmt.Errorf("status %d", a.Page.Status)
+	}
+	return nil
 }
 
 // CheckRecord sums up a check.
@@ -106,6 +137,10 @@ type CheckRecord struct {
 	Total   int           `json:"total"`
 	Failure string        `json:"failure,omitempty"` // of the last sample
 	Since   time.Duration `json:"since_ns"`          // when it last changed
+	Last    time.Duration `json:"last_ns"`           // when the last sample was taken
+	// LeftOut counts samples that are not in Total, because the connection to
+	// the VM did not bring them.
+	LeftOut int `json:"left_out,omitempty"`
 }
 
 // Inspect grades a finished attempt. It runs in your program after the agents
@@ -192,16 +227,8 @@ func (t Traffic) Send(ctx context.Context, l *sandbox.Live) error {
 	return ctx.Err()
 }
 
-// HTTPGet passes when a page answers 200.
-func HTTPGet(port int, path string) Do {
-	return func(ctx context.Context, l *sandbox.Live) error {
-		page, err := l.Get(ctx, port, path)
-		if err == nil && page.Status != 200 {
-			err = fmt.Errorf("status %d", page.Status)
-		}
-		return err
-	}
-}
+// Always is a [Check] Path that stays the same.
+func Always(path string) func() string { return func() string { return path } }
 
 // Harness is an agent that runs a harness declared in the sandbox: "codex",
 // "claude-code", or the Name of your own. It works on its own until it is done, so it takes one turn, or acts
@@ -243,7 +270,16 @@ func (h harnessAgent) Usage() Usage {
 	return Usage{Requests: r.Requests, InputTokens: r.InputTokens, OutputTokens: r.OutputTokens}
 }
 
-const probeTimeout = 2 * time.Second
+const (
+	probeTimeout = 2 * time.Second
+	// answerWait is how long an attempt waits for answers that a stalled
+	// connection holds up.
+	answerWait = 30 * time.Second
+	// maxLeftOut is the share of a check's samples that may be missing. It is
+	// also how far an uptime can be from the true one.
+	maxLeftOut = 0.05
+	maxSamples = 100_000
+)
 
 // ready passes the goal on to the agents.
 func (s Scenario) ready() Scenario {
@@ -314,10 +350,20 @@ func (s Scenario) Validate() error {
 	errs = append(errs, s.checkViews()...)
 	seen := map[string]bool{}
 	for _, c := range s.Checks {
-		if c.Name == "" || c.Probe == nil || seen[c.Name] {
-			fail("check %q needs a name of its own and a Probe", c.Name)
+		if c.Name == "" || (c.Probe == nil) == (c.Path == nil) || seen[c.Name] {
+			fail("check %q needs a name of its own, and Port and Path or else a Probe", c.Name)
 		}
 		seen[c.Name] = true
+		wall := dynamic && d.withDefaults().Clock == (WallClock{})
+		if c.Probe != nil && wall {
+			fail("check %q: a Probe runs from this computer, and the WallClock would count the time on the way; use Port and Path", c.Name)
+		}
+		if c.Path != nil && s.Sandbox != nil && !slices.Contains(s.Sandbox.OpenPorts(), c.Port) {
+			fail("check %q: port %d is not in Network.Open", c.Name, c.Port)
+		}
+		if c.Path != nil && wall && d.validate() == nil && d.ticks() > maxSamples {
+			fail("check %q would be made %d times, and %d is the most", c.Name, d.ticks(), maxSamples)
+		}
 	}
 	for _, p := range s.Participants {
 		if s.Sandbox != nil && !slices.Contains(s.Sandbox.Agents(), p.User) {
@@ -410,16 +456,24 @@ func (s Scenario) Run(ctx context.Context, host sandbox.Host, o Options, up sand
 		if i > 0 {
 			f = newFilm(ctx, s)
 		}
-		w := &scenarioWorld{ctx: ctx, live: live, fresh: i == 0, film: f, harnesses: map[string]sandbox.HarnessResult{}}
+		w := &scenarioWorld{ctx: ctx, live: live, fresh: i == 0, film: f, harnesses: map[string]sandbox.HarnessResult{}, unwatch: func() {}}
 		w.scene.asked, w.scene.stage = time.Now(), "sandbox"
 		f.ready()
 		sim := s.simulation(w)
+		var outcome json.RawMessage // with the answers that came after play
 		sim.Grader = GradeFunc(func(r Record) (Grade, error) {
 			err := w.finish()
 			f.end()
+			if err == nil {
+				err = w.collect(r.Steps)
+			}
+			if err == nil {
+				outcome, err = canonical(w.status().Outcome)
+			}
 			if err != nil {
 				return Grade{}, err
 			}
+			r.Outcome = outcome
 			w.scene.stage = "grade"
 			grade, err := s.Grader(ctx, live, r)
 			// A grader takes a lost connection for a failed repair.
@@ -430,11 +484,18 @@ func (s Scenario) Run(ctx context.Context, host sandbox.Host, o Options, up sand
 		})
 		one, err := sim.Run(ctx, Options{Seed: o.Seed + uint64(i), Backend: o.Backend})
 		recording := f.developed()
+		w.unwatch()
+		for _, x := range w.watched {
+			<-x.done
+		}
 		if one == nil {
 			return result, err
 		}
 		a := one.Attempts[0]
 		a.Number, a.Recording = i+1, recording
+		if outcome != nil {
+			a.Outcome = outcome
+		}
 		if len(w.harnesses) > 0 {
 			a.Harnesses = w.harnesses
 		}
@@ -480,7 +541,6 @@ type scenarioWorld struct {
 	screens   map[string]*Screen
 	happened  []string
 	checks    map[string]CheckRecord
-	probing   map[string]bool
 	harnesses map[string]sandbox.HarnessResult
 	queue     []Happening // for the goroutine that makes things happen
 	busy      bool
@@ -488,6 +548,18 @@ type scenarioWorld struct {
 	left      map[string]bool
 	scene     scene
 	film      *film
+
+	unwatch context.CancelFunc
+	watched []*watched
+}
+
+// watched is a check that the VM makes by its own clock.
+type watched struct {
+	check   Check
+	paths   []string
+	answers <-chan sandbox.Answer
+	seen    int // answers that were counted or left out, in order
+	done    chan struct{}
 }
 
 func (w *scenarioWorld) stepped() bool {
@@ -510,7 +582,7 @@ func (w *scenarioWorld) Reset(s Setup) (Status, error) {
 	w.scene.stage = "play"
 	w.attempt, w.cancel = context.WithCancel(w.ctx)
 	w.fired = make([]bool, len(w.scenario.Events))
-	w.screens, w.checks, w.probing, w.left = map[string]*Screen{}, map[string]CheckRecord{}, map[string]bool{}, map[string]bool{}
+	w.screens, w.checks, w.left = map[string]*Screen{}, map[string]CheckRecord{}, map[string]bool{}
 	for _, p := range s.Players {
 		w.screens[p] = &Screen{}
 	}
@@ -527,9 +599,95 @@ func (w *scenarioWorld) Reset(s Setup) (Status, error) {
 			return Status{}, err
 		}
 	}
+	if err := w.watch(); err != nil {
+		return Status{}, err
+	}
 	w.scene.began = time.Now()
+	for _, x := range w.watched {
+		go w.follow(x)
+	}
 	w.film.start(w.ctx, w.live)
 	return w.status(), nil
+}
+
+// watch starts the checks of a scenario whose clock does not wait for them.
+func (w *scenarioWorld) watch() error {
+	d, _ := w.scenario.Mode.(Dynamic)
+	if w.turnBased() || w.stepped() {
+		return nil
+	}
+	// Answers can come after play, so ending that does not end this.
+	ctx, stop := context.WithCancel(w.ctx)
+	w.unwatch = stop
+	var all []*watched
+	for _, c := range w.scenario.Checks {
+		x := &watched{check: c, done: make(chan struct{})}
+		for range d.ticks() {
+			x.paths = append(x.paths, c.Path())
+		}
+		var err error
+		x.answers, err = w.live.Watch(ctx, sandbox.Watch{Port: c.Port, Paths: x.paths, Every: d.interval(), Limit: cmp.Or(c.Limit, probeTimeout)})
+		if err != nil {
+			return fmt.Errorf("check %q: %w", c.Name, err)
+		}
+		all = append(all, x)
+	}
+	w.watched = all
+	return nil
+}
+
+// follow counts the answers in the order of the requests.
+func (w *scenarioWorld) follow(x *watched) {
+	defer close(x.done)
+	d, _ := w.scenario.Mode.(Dynamic)
+	early := map[int]sandbox.Answer{}
+	for a := range x.answers {
+		early[a.N] = a
+		for {
+			next, ok := early[x.seen]
+			if !ok {
+				break
+			}
+			delete(early, x.seen)
+			if at := time.Duration(x.seen+1) * d.interval(); next.Err != nil && !errors.Is(next.Err, sandbox.ErrNoAnswer) {
+				w.leaveOut(x.check.Name, 1)
+			} else {
+				w.sample(x.check.Name, x.check.judge(x.paths[x.seen], next), at)
+			}
+			x.seen++
+		}
+	}
+}
+
+func (w *scenarioWorld) leaveOut(name string, n int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.checks[name]
+	c.LeftOut += n
+	w.checks[name] = c
+}
+
+// collect waits for the answers that are still on their way after play. An
+// attempt with too many missing says nothing about the agent.
+func (w *scenarioWorld) collect(steps int) error {
+	timeout := time.After(answerWait)
+	for _, x := range w.watched {
+		select {
+		case <-x.done:
+		case <-timeout:
+			w.unwatch()
+			<-x.done
+			timeout = time.After(0)
+		}
+		w.leaveOut(x.check.Name, max(0, steps-x.seen))
+		w.mu.Lock()
+		missing := w.checks[x.check.Name].LeftOut
+		w.mu.Unlock()
+		if float64(missing) > maxLeftOut*float64(steps) {
+			return fmt.Errorf("check %q: the connection to the VM did not bring %d of %d answers", x.check.Name, missing, steps)
+		}
+	}
+	return w.ctx.Err()
 }
 
 func (w *scenarioWorld) happen(e Happening) error {
@@ -656,10 +814,9 @@ func (w *scenarioWorld) Step(s Step[Command]) (Status, error) {
 		for _, e := range w.due() {
 			err = errors.Join(err, w.happen(e))
 		}
-		w.probe(true)
+		err = errors.Join(err, w.probe())
 	} else {
 		w.schedule(w.due())
-		w.probe(false)
 	}
 	if w.stepped() {
 		time.Sleep(s.Delta - time.Since(began))
@@ -716,38 +873,37 @@ func (w *scenarioWorld) schedule(list []Happening) {
 	})
 }
 
-// probe samples every check. A probe that takes longer than a tick counts as
-// failed for each tick it is late.
-func (w *scenarioWorld) probe(wait bool) {
+// probe samples every check while the clock waits.
+func (w *scenarioWorld) probe() error {
 	var wg sync.WaitGroup
-	for _, c := range w.scenario.Checks {
-		w.mu.Lock()
-		late := w.probing[c.Name]
-		w.probing[c.Name] = true
-		at := w.elapsed
-		w.mu.Unlock()
-		if late {
-			w.sample(c.Name, errors.New("no answer in time"), at)
-			continue
-		}
-		run := func() {
-			ctx, cancel := context.WithTimeout(w.attempt, probeTimeout)
-			defer cancel()
-			err := c.Probe(ctx, w.live)
-			w.mu.Lock()
-			w.probing[c.Name] = false
-			w.mu.Unlock()
-			if w.attempt.Err() == nil {
-				w.sample(c.Name, err, at)
+	errs := make([]error, len(w.scenario.Checks))
+	for i, c := range w.scenario.Checks {
+		wg.Go(func() {
+			if c.Probe != nil {
+				ctx, cancel := context.WithTimeout(w.attempt, probeTimeout)
+				defer cancel()
+				if err := c.Probe(ctx, w.live); w.attempt.Err() == nil {
+					w.sample(c.Name, err, w.elapsed)
+				}
+				return
 			}
-		}
-		if wait {
-			wg.Go(run)
-		} else {
-			w.work.Go(run)
-		}
+			ctx, cancel := context.WithTimeout(w.attempt, answerWait)
+			defer cancel()
+			path := c.Path()
+			answers, err := w.live.Watch(ctx, sandbox.Watch{Port: c.Port, Paths: []string{path}, Limit: cmp.Or(c.Limit, probeTimeout)})
+			if err == nil {
+				a, ok := <-answers
+				if ok && (a.Err == nil || errors.Is(a.Err, sandbox.ErrNoAnswer)) {
+					w.sample(c.Name, c.judge(path, a), w.elapsed)
+					return
+				}
+				err = errors.New("the connection to the VM did not bring the answer")
+			}
+			errs[i] = fmt.Errorf("check %q: %w", c.Name, err)
+		})
 	}
 	wg.Wait()
+	return errors.Join(errs...)
 }
 
 func (w *scenarioWorld) sample(name string, err error, at time.Duration) {
@@ -762,10 +918,14 @@ func (w *scenarioWorld) sample(name string, err error, at time.Duration) {
 	}
 	if c.Total == 0 || (failure == "") != (c.Failure == "") {
 		c.Since = at
-		w.scene.add(moment{kind: "check", name: name, ok: failure == "", detail: failure})
+		m := moment{at: time.Now(), kind: "check", name: name, ok: failure == "", detail: failure}
+		if w.watched != nil { // the answer took its time to get here
+			m.at = w.scene.began.Add(at)
+		}
+		w.scene.moments = append(w.scene.moments, m)
 	}
 	c.Total++
-	c.Failure = failure
+	c.Failure, c.Last = failure, at
 	w.checks[name] = c
 }
 

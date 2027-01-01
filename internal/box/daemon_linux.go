@@ -244,6 +244,7 @@ func (d *daemon) routes() http.Handler {
 	mux.HandleFunc("POST /proxy", d.proxyRules)
 	mux.HandleFunc("POST /freeze", d.freeze)
 	mux.HandleFunc("POST /dial", d.dial)
+	mux.HandleFunc("POST /ask", d.ask)
 	mux.HandleFunc("GET /runs", d.runs.serve)
 	mux.HandleFunc("GET /connections", d.connections.serve)
 	mux.HandleFunc("POST /quit", func(w http.ResponseWriter, _ *http.Request) {

@@ -154,6 +154,7 @@ type docCheck struct {
 	Passed  int     `json:"passed"`
 	Total   int     `json:"total"`
 	Failure *string `json:"failure"`
+	LeftOut int     `json:"left_out"`
 }
 
 type docRecording struct {
@@ -367,7 +368,7 @@ func (f *folder) add(contender int, a Attempt) error {
 	var outcome scenarioOutcome
 	_ = json.Unmarshal(a.Outcome, &outcome)
 	for name, c := range outcome.Checks {
-		d.Checks[name] = docCheck{c.Passed, c.Total, known(c.Failure)}
+		d.Checks[name] = docCheck{c.Passed, c.Total, known(c.Failure), c.LeftOut}
 	}
 	var output []byte
 	switch agent := f.kinds[contender].(type) {

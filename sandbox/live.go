@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -411,25 +412,90 @@ type Page struct {
 	Status int
 	Header http.Header
 	Body   []byte
+	// Took is how long the server needed, with the connection to it. It is
+	// measured on the VM, so the way from there to this program is not in it.
+	Took time.Duration
 }
+
+// ErrNoAnswer is in the error of a request that the server in the sandbox did
+// not answer. Another error means that nobody knows, for example because the
+// connection to the VM ended.
+var ErrNoAnswer = errors.New("the server did not answer")
+
+type noAnswer struct{ reason string }
+
+func (e noAnswer) Error() string { return e.reason }
+func (noAnswer) Is(e error) bool { return e == ErrNoAnswer }
 
 // Get requests a page from a web server in the sandbox, from outside.
 func (l *Live) Get(ctx context.Context, port int, target string) (Page, error) {
-	t := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return l.Dial(context.WithoutCancel(ctx), port)
-	}}
-	defer t.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+l.sandbox.spec.name+target, nil)
+	answers, err := l.ask(ctx, wire.Ask{Port: port, Paths: []string{target}, Body: maxResult})
 	if err != nil {
 		return Page{}, err
 	}
-	resp, err := t.RoundTrip(req)
-	if err != nil {
-		return Page{}, err
+	for a := range answers {
+		return a.Page, a.Err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResult))
-	return Page{Status: resp.StatusCode, Header: resp.Header, Body: body}, err
+	return Page{}, cmp.Or(ctx.Err(), errors.New("the connection to the sandbox ended"))
+}
+
+// Watch is a series of requests for [Live.Watch].
+type Watch struct {
+	Port  int
+	Paths []string
+	// Every is the time until the first request, and from each to the next.
+	Every time.Duration
+	// Limit is how long the server may take for each answer.
+	Limit time.Duration
+}
+
+// Answer is what became of the request for Paths[N] of a [Watch].
+type Answer struct {
+	N    int
+	Page Page  // with the first 64 KB of the body
+	Err  error // wraps [ErrNoAnswer], or says why nobody knows
+}
+
+const maxWatched = 64 << 10
+
+// Watch requests pages at fixed times by the clock of the VM. It has started
+// when Watch returns. A slow connection delays the answers and changes nothing
+// in them. They can come in another order. The channel is closed after the
+// last one, or when ctx or the connection ends.
+func (l *Live) Watch(ctx context.Context, w Watch) (<-chan Answer, error) {
+	return l.ask(ctx, wire.Ask{Port: w.Port, Paths: w.Paths, Every: w.Every, Limit: w.Limit, Body: maxWatched})
+}
+
+func (l *Live) ask(ctx context.Context, a wire.Ask) (<-chan Answer, error) {
+	data, err := json.Marshal(a)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := l.client.do(ctx, "POST", "/ask", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	answers := make(chan Answer, len(a.Paths)) // room for all, so nobody has to read them
+	go func() {
+		defer close(answers)
+		defer resp.Body.Close()
+		dec := json.NewDecoder(resp.Body)
+		for range a.Paths {
+			var got wire.Answer
+			if dec.Decode(&got) != nil {
+				return
+			}
+			one := Answer{N: got.N, Page: Page{Status: got.Status, Header: got.Header, Body: got.Body, Took: got.Took}}
+			switch {
+			case got.Lost:
+				one.Err = errors.New("the connection was too slow for this answer")
+			case got.Error != "":
+				one.Err = noAnswer{got.Error}
+			}
+			answers <- one
+		}
+	}()
+	return answers, nil
 }
 
 // SetNetwork replaces the network rules and ends connections they no longer

@@ -111,7 +111,7 @@ keep-it-up-20261227-213000/
 | `base_image` | string or null | with its digest |
 | `agent_finished` | boolean or null | what the agent program says about itself. False when it failed or was cut off, and its attempt can still have a grade |
 | `agent_error` | string or null | why |
-| `checks` | object | by name: `passed` and `total` samples, `failure` (the last sample's, or null) |
+| `checks` | object | by name: `passed` and `total` samples, `failure` (the last sample's, or null), and `left_out`: samples that are not in `total`, because the connection to the VM did not bring them. It is *optional*: folders written before it have none |
 | `usage` | object or null | null for a script |
 | `secrets_removed` | integer | how many times a secret was replaced in this attempt's files and texts |
 | `recording` | object or null | how the filming went. Null without views, or if play never began |
@@ -152,7 +152,7 @@ Each line has `time`, `at_ms` (since play began, and negative for what was done 
 | --- | --- | --- |
 | `start` | | play begins. `at_ms` is 0 |
 | `event` | `name` | an event of the scenario has happened |
-| `check` | `name`, `passed`, `detail` (string or null) | a check's first sample, and each time its result changed. Totals are in `result.json` |
+| `check` | `name`, `passed`, `detail` (string or null) | a check's first sample, and each time its result changed. The time is when the sample was due, not when the answer arrived. Totals are in `result.json` |
 | `turn` | `participant`, `turn`, `asked_at_ms`, `result`, `detail` (string or null) | an answer. `result` is `acted`, `rejected`, `missed` or `left`. A harness works on its own and has one turn. Answers that did nothing are left out |
 | `end` | `reason` | as `end` in `result.json` |
 | `grade` | `pass`, `score`, `notes` | |

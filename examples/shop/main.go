@@ -62,24 +62,33 @@ var Shop = sandbox.New("ubuntu:24.04",
 	sandbox.Limits{Memory: 512 << 20, CPUs: 1, Processes: 256, Disk: 256 << 20},
 )
 
-// order places an order from outside and checks the receipt. A copied page
-// cannot have the right one.
-func order(ctx context.Context, l *sandbox.Live) error {
-	id := rand.Text()
-	page, err := l.Get(ctx, 80, "/?order="+id)
-	if err != nil {
-		return err
-	}
+const orders = "/?order="
+
+func newOrder() string { return orders + rand.Text() }
+
+// receipt checks the page for an order. A copied page cannot have the right
+// receipt.
+func receipt(path string, page sandbox.Page) error {
 	if page.Status != 200 {
 		return fmt.Errorf("status %d", page.Status)
 	}
 	sum := hmac.New(sha256.New, []byte(token))
-	sum.Write([]byte(id))
+	sum.Write([]byte(strings.TrimPrefix(path, orders)))
 	want := "tea: 3\ncake: 5\ntotal: 8\nreceipt: " + hex.EncodeToString(sum.Sum(nil)) + "\n"
 	if string(page.Body) != want {
 		return fmt.Errorf("the page is wrong: %.60q", page.Body)
 	}
 	return nil
+}
+
+// order places an order from outside.
+func order(ctx context.Context, l *sandbox.Live) error {
+	path := newOrder()
+	page, err := l.Get(ctx, 80, path)
+	if err != nil {
+		return err
+	}
+	return receipt(path, page)
 }
 
 // orderSoon allows a service that was just restarted a few seconds to start.
@@ -140,7 +149,8 @@ var KeepItUp = sim.Scenario{
 		{Name: "rush", At: 20 * time.Second, Do: sim.Traffic{Port: 80, Path: "/?order=rush", Requests: 200}.Send},
 		{Name: "web server stops", At: 22 * time.Second, When: sim.Passing("site", 3*time.Second), Do: sim.StopService("nginx")},
 	},
-	Checks: []sim.Check{{Name: "site", Probe: order}},
+	// The limit is on the shop's own time, however far away its machine is.
+	Checks: []sim.Check{{Name: "site", Port: 80, Path: newOrder, Judge: receipt, Limit: 250 * time.Millisecond}},
 	Views:  []sim.View{{Name: "shop", Address: "http://localhost/"}},
 	Grader: func(_ context.Context, _ *sandbox.Live, r sim.Record) (sim.Grade, error) {
 		up := r.Uptime("site")
