@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"sync/atomic"
@@ -120,6 +121,35 @@ func TestNoAnswerIsNotLeftOut(t *testing.T) {
 	}
 	if a := r.Attempts[0]; a.Grade.Score != 0 || !strings.Contains(string(a.Outcome), `"failure":"no answer within 250ms"`) || !strings.Contains(string(a.Outcome), `"total":32`) {
 		t.Errorf("%+v, %s", *a.Grade, a.Outcome)
+	}
+}
+
+// A server that sends headers without end gets no memory of the helper for it.
+func TestHugeHeadersAreNoAnswer(t *testing.T) {
+	const huge = `from http.server import *
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        for n in range(90): self.send_header("x%d" % n, "y" * 60000)
+        self.end_headers()
+ThreadingHTTPServer(("", 8000), H).serve_forever()
+`
+	l, err := shop(sandbox.Network{Open: []int{8000}}).Up(t.Context(), vm(t), sandbox.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if _, err := l.Shell(t.Context(), "cat > /srv/shop/app.py <<'END'\n"+huge+"END\nsystemctl restart shop"); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		if _, err = l.Get(t.Context(), 8000, "/"); err != nil && !strings.Contains(err.Error(), "refused") {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !errors.Is(err, sandbox.ErrNoAnswer) || !strings.Contains(err.Error(), "header") {
+		t.Errorf("%v", err)
 	}
 }
 

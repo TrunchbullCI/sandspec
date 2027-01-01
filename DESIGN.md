@@ -334,9 +334,10 @@ connection takes it:
   count as failed. An agent cannot gain by keeping its own VM busy.
 - Only an answer that the helper has and the connection never brought is left out. If that
   is more than 5% of a check's samples the attempt is broken, not failed: the uptime could
-  be off by more than that.
-- `Passing` looks at these answers too. A stalled connection can make such an event late.
-  Nothing can happen to the sandbox while the connection stands still.
+  be off by more than that. An agent whose pages are big enough to fill a slow connection
+  can break its attempt this way, but a broken attempt has no grade.
+- `Passing` looks at these answers too. A stalled connection can make such an event late,
+  because no event can reach the sandbox while it stands still.
 
 With `WallClock` thinking costs time. With `Stepped` the whole sandbox is frozen while
 an agent thinks. Kernel clocks keep counting while it is frozen, so a timer may

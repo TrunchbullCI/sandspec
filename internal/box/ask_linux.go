@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,8 +16,12 @@ import (
 	"github.com/TrunchbullCI/sandspec/internal/wire"
 )
 
-// maxAsked is how many requests of one Ask may wait for the server at once.
-const maxAsked = 64
+const (
+	// maxAsked is how many requests of one Ask may wait for the server at once.
+	maxAsked = 64
+	// maxHeader is what the header of an answer may have, in bytes.
+	maxHeader = 64 << 10
+)
 
 // ask makes requests to a web server in the sandbox, on this machine's clock.
 // Answers are kept until the connection takes them, so a slow connection does
@@ -36,8 +41,8 @@ func (d *daemon) ask(w http.ResponseWriter, r *http.Request) {
 	answers := make(chan wire.Answer, len(a.Paths)) // room for all, so nothing waits for the connection
 	var held atomic.Int64
 	keep := func(one wire.Answer) {
-		if held.Add(int64(len(one.Body))) > maxFeed {
-			held.Add(-int64(len(one.Body)))
+		if held.Add(weight(one)) > maxFeed {
+			held.Add(-weight(one))
 			one = wire.Answer{N: one.N, Lost: true}
 		}
 		answers <- one
@@ -73,8 +78,16 @@ func (d *daemon) ask(w http.ResponseWriter, r *http.Request) {
 	out := newStream(w)
 	for one := range answers {
 		out.send(one)
-		held.Add(-int64(len(one.Body)))
+		held.Add(-weight(one))
 	}
+}
+
+func weight(a wire.Answer) int64 {
+	n := len(a.Body)
+	for k, v := range a.Header {
+		n += len(k) + len(strings.Join(v, ""))
+	}
+	return int64(n)
 }
 
 func sleepUntil(ctx context.Context, t time.Time) bool {
@@ -104,7 +117,7 @@ func (s *system) fetch(ctx context.Context, a wire.Ask, path string) (got wire.A
 		}
 		return wire.Answer{Error: err.Error()}
 	}
-	t := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	t := &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: maxHeader, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return s.gateway.connect(ctx, a.Port)
 	}}
 	defer t.CloseIdleConnections()
